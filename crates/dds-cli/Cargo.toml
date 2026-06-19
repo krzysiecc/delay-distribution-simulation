@@ -1,0 +1,20 @@
+[package]
+name = "dds-cli"
+description = "Command-line runner for DDS: validate scenarios, run simulations, Monte Carlo batches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dds"
+path = "src/main.rs"
+
+[dependencies]
+dds-core.workspace = true
+dds-scenario.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+csv.workspace = true

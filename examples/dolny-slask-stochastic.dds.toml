@@ -1,0 +1,172 @@
+schema_version = "1.0.0"
+
+# Wariant stochastyczny: wielkości opóźnień próbkowane z rozkładów (ciężkie ogony),
+# wyzwalanie zależne od ekspozycji (na pociągo-minutę / pociągo-km), oraz reżim
+# pogodowy (epizody korelujące opóźnienia w czasie). Ta sama mapa co bazowy przykład.
+
+[meta]
+name = "Dolny Śląsk (stochastyczny)"
+canvas = { w = 1000.0, h = 500.0 }
+
+[simulation]
+seed = 42
+max_frame = 4000
+mode = "data_driven"
+
+# --- Stacje ---
+[[station]]
+id = "WRO"
+name = "Wrocław Główny"
+x = 500.0
+y = 250.0
+[[station]]
+id = "SWI"
+name = "Świdnica"
+x = 320.0
+y = 360.0
+[[station]]
+id = "WALB"
+name = "Wałbrzych"
+x = 170.0
+y = 410.0
+[[station]]
+id = "LEG"
+name = "Legnica"
+x = 330.0
+y = 120.0
+[[station]]
+id = "OPL"
+name = "Opole"
+x = 760.0
+y = 300.0
+[[station]]
+id = "RAW"
+name = "Rawicz"
+x = 560.0
+y = 70.0
+
+# --- Szlaki ---
+[[track]]
+id = "WRO_SWI"
+a = "WRO"
+b = "SWI"
+v_max = 120
+double_track = true
+[[track]]
+id = "SWI_WALB"
+a = "SWI"
+b = "WALB"
+v_max = 80
+double_track = false
+[[track]]
+id = "WRO_LEG"
+a = "WRO"
+b = "LEG"
+v_max = 160
+double_track = true
+[[track]]
+id = "WRO_OPL"
+a = "WRO"
+b = "OPL"
+v_max = 140
+double_track = true
+[[track]]
+id = "WRO_RAW"
+a = "WRO"
+b = "RAW"
+v_max = 120
+double_track = true
+
+# --- Trasy ---
+[[route]]
+id = "R_WALB"
+tracks = ["WRO_SWI", "SWI_WALB"]
+[[route]]
+id = "R_LEG"
+tracks = ["WRO_LEG"]
+[[route]]
+id = "R_OPL"
+tracks = ["WRO_OPL"]
+[[route]]
+id = "R_RAW"
+tracks = ["WRO_RAW"]
+
+# --- Pociągi ---
+[[train]]
+designation = "KD66001"
+start = "WRO"
+route = "R_WALB"
+start_frame = 0
+[[train]]
+designation = "KD66005"
+start = "WRO"
+route = "R_WALB"
+start_frame = 30
+[[train]]
+designation = "KD69210"
+start = "WRO"
+route = "R_LEG"
+start_frame = 5
+[[train]]
+designation = "KD69214"
+start = "WRO"
+route = "R_LEG"
+start_frame = 45
+[[train]]
+designation = "IC81100"
+start = "WRO"
+route = "R_OPL"
+start_frame = 10
+[[train]]
+designation = "KD67320"
+start = "WRO"
+route = "R_RAW"
+start_frame = 20
+
+# --- Typy opóźnień (model stochastyczny) ---
+
+# Awaria lokomotywy: hazard na pociągo-minutę; czas naprawy ~ lognormal (niezależny od Tc).
+[[delay_type]]
+code = "AL"
+name = "Awaria lokomotywy"
+trigger = { kind = "per_train_minute", rate = 0.0009 }
+impact = { base = { kind = "sample", distribution = { kind = "lognormal", mu = 3.4, sigma = 0.6 } }, rounding = "ceil" }
+propagation = { stages = [
+    { until = 3, formula = { kind = "frac_of_impact", value = 0.142857 } },
+    { until = 6, formula = { kind = "frac_of_impact", value = 0.071428 } },
+] }
+
+# Wypadek z udziałem człowieka/zwierzęcia: hazard na pociągo-km (rośnie z ekspozycją);
+# czas ~ lognormal, podwajany na szlaku jednotorowym.
+[[delay_type]]
+code = "WCZ"
+name = "Wypadek z udziałem człowieka/zwierzęcia"
+trigger = { kind = "per_track_km_minute", rate = 0.0000045 }
+impact = { base = { kind = "double_if_single_track", inner = { kind = "sample", distribution = { kind = "lognormal", mu = 4.0, sigma = 0.7 } } }, rounding = "ceil" }
+propagation = { stages = [
+    { until = 4, formula = { kind = "frac_of_impact", value = 0.0833 } },
+    { until = 8, formula = { kind = "frac_of_impact", value = 0.0416 } },
+] }
+
+# Złe warunki atmosferyczne: REŻIM pogodowy — epizody (~3 h) podbijające hazard
+# sieciowo; w trakcie epizodu drobne opóźnienia ~ wykładnicze.
+[[delay_type]]
+code = "ZWA"
+name = "Złe warunki atmosferyczne"
+trigger = { kind = "per_train_minute", rate = 0.02 }
+regime = { start_prob_per_min = 0.0015, duration = { kind = "exponential", mean = 180.0 }, hazard_multiplier = 1.0 }
+impact = { base = { kind = "sample", distribution = { kind = "exponential", mean = 9.0 } }, rounding = "ceil" }
+propagation = { stages = [
+    { until = 3, formula = { kind = "const", value = 1 } },
+] }
+
+# Awaria sterowania ruchem kolejowym: rzadkie zdarzenie globalne; czas ~ gamma.
+[[delay_type]]
+code = "ASRK"
+name = "Awaria sterowania ruchem kolejowym"
+trigger = { kind = "bernoulli", min_prob = 0.04, max_prob = 0.1, rate = 10.0 }
+impact = { base = { kind = "sample", distribution = { kind = "gamma", shape = 2.0, scale = 3.0 } }, rounding = "ceil" }
+propagation = { stages = [
+    { until = 1, formula = { kind = "frac_of_impact", value = 0.5 } },
+    { until = 3, formula = { kind = "const", value = 0 } },
+] }
