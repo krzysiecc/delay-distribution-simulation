@@ -1,0 +1,90 @@
+\documentclass[12pt,a4paper,oneside]{report}
+\input{preamble}
+
+\title{Delay Distribution Simulation}
+\author{Krzysztof Wiłnicki}
+\date{\today}
+
+\begin{document}
+
+% ===================== STRONA TYTUŁOWA =====================
+\begin{titlepage}
+  \centering
+  \vspace*{1.5cm}
+  {\scshape\large Dokumentacja techniczno-naukowa\par}
+  \vspace{1.0cm}
+  \rule{\linewidth}{0.4pt}\par\vspace{0.6cm}
+  {\Huge\bfseries Delay Distribution Simulation\par}
+  \vspace{0.5cm}
+  {\Large Symulacja rozprzestrzeniania się opóźnień pociągów\\
+   w grafie spójnym stacji docelowych\par}
+  \vspace{0.4cm}
+  \rule{\linewidth}{0.4pt}\par
+  \vspace{1.2cm}
+  {\large Stochastyczny, data-driven model opóźnień\\
+   z analizą rozkładową metodą Monte Carlo\par}
+  \vspace{2.0cm}
+  {\large\bfseries Krzysztof Wiłnicki\par}
+  \vfill
+  {\large Implementacja: Rust \,\textbullet\, egui/eframe\par}
+  \vspace{0.5cm}
+  {\large \today\par}
+\end{titlepage}
+
+% ===================== STRESZCZENIE =====================
+\chapter*{Streszczenie}
+\addcontentsline{toc}{chapter}{Streszczenie}
+\thispagestyle{plain}
+
+Niniejsza praca przedstawia \emph{Delay Distribution Simulation} (DDS) — narzędzie
+do symulacji i ilościowej analizy rozprzestrzeniania się opóźnień pociągów w sieci
+kolejowej. W odróżnieniu od podejść opisujących opóźnienie pojedynczą wartością
+oczekiwaną, DDS traktuje wielkość opóźnienia jako \emph{zmienną losową} próbkowaną
+z dopasowanych rozkładów o ciężkich ogonach, a częstość zdarzeń wiąże z
+\emph{ekspozycją} sieci (intensywności na pociągo-minutę oraz na pociągo-kilometr).
+Model jest \emph{data-driven}: typy opóźnień, ich rozkłady, reguły propagacji
+kaskadowej oraz epizodyczne reżimy zakłóceń (np.\ pogoda) definiowane są danymi.
+
+Silnik symulacji jest deterministyczny i w pełni reprodukowalny — wszystkie
+losowania przepływają przez jeden seedowalny generator, dzięki czemu trójka
+(ziarno, scenariusz, tryb) odtwarza przebieg bit-w-bit. Architektura rozdziela
+bezstanowy rdzeń obliczeniowy od interfejsu graficznego i wiersza poleceń, co
+umożliwia zarówno interaktywną wizualizację pojedynczego przebiegu, jak i masowe
+eksperymenty Monte Carlo wykonywane równolegle.
+
+Praca omawia tło teoretyczne (modele rozkładów i propagacji opóźnień, algebrę
+max-plus, metodykę Monte Carlo), formalny model matematyczny, architekturę i
+implementację (Rust, egui), metodykę weryfikacji oraz wyniki analizy przykładowej
+sieci. Dla puli \num{4505} istotnych opóźnień zebranych w \num{2000} przebiegach
+uzyskano medianę \SI{31}{\minutes} przy percentylu P99 równym \SI{333}{\minutes} i
+wartości maksymalnej \SI{500}{\minutes}, co ilustruje znaczenie analizy
+rozkładowej i ryzyka ogonowego. Częścią narzędzia jest wykres ruchu pociągów w
+konwencji PKP~PLK (diagram czas–droga), na którym opóźnienia uwidaczniają się jako
+poziome odcinki trajektorii.
+
+\vspace{0.6cm}
+\noindent\textbf{Słowa kluczowe:} symulacja kolejowa, propagacja opóźnień, rozkłady
+o ciężkich ogonach, metoda Monte Carlo, ryzyko ogonowe, wykres ruchu pociągów, Rust.
+
+% ===================== SPISY =====================
+\tableofcontents
+
+% ===================== ROZDZIAŁY =====================
+\input{chapters/01-wstep}
+\input{chapters/02-tlo-teoretyczne}
+\input{chapters/03-model-matematyczny}
+\input{chapters/04-architektura}
+\input{chapters/05-implementacja}
+\input{chapters/06-metodyka-weryfikacja}
+\input{chapters/07-wyniki}
+\input{chapters/08-dyskusja-ograniczenia}
+\input{chapters/09-podsumowanie}
+
+% ===================== DODATKI =====================
+\appendix
+\input{chapters/0A-dodatki}
+
+% ===================== BIBLIOGRAFIA =====================
+\printbibliography[heading=bibintoc,title={Bibliografia}]
+
+\end{document}

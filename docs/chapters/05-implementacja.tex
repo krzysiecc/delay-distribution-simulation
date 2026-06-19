@@ -1,0 +1,671 @@
+\chapter{Implementacja}\label{ch:implementacja}
+
+W~\cref{ch:model} przedstawiono formalny model symulatora DDS, a~w~\cref{ch:architektura}
+podział systemu na cztery crate'y workspace'u Cargo. Niniejszy rozdział opisuje, w~jaki sposób
+ten model i~ta architektura zostały przełożone na konkretny kod w~języku Rust. Punktem ciężkości
+rozdziału jest \emph{warstwa rdzenia} (\code{dds-core}): pętla symulacyjna \code{tick()},
+próbkowanie rozkładów, propagacja kaskadowa oraz akumulacja statystyk. Następnie omówiono warstwę
+interfejsu graficznego (\code{dds-app}) zbudowaną na bibliotece \code{egui} działającej w~trybie
+\emph{immediate mode}~\cite{egui}, w~tym transformację kamery, edytor map, rekurencyjny edytor
+formuł opóźnień oraz interpolację renderu. Rozdział zamyka opis warstwy wiersza poleceń
+(\code{dds-cli}) wraz z~równoległym przebiegiem Monte Carlo opartym na bibliotece \code{rayon}.
+
+W~całym rozdziale przyjęto konwencję, w~której fragmenty kodu mają charakter ilustracyjny: pokazują
+\emph{istotę} rozwiązania, a~nie pełną postać produkcyjną (pominięto powtarzalne dopasowania typów,
+obsługę przypadków brzegowych \code{Option}/\code{Result} itp.). Pełne wyprowadzenia matematyczne
+modelu znajdują się w~\cref{ch:model}; tutaj koncentrujemy się na decyzjach inżynierskich, które
+przesądzają o~poprawności i~reprodukowalności narzędzia. Idiomatyka języka --- własność, pożyczanie,
+wzorce \code{match} na typach wyliczeniowych --- jest stosowana zgodnie z~kanonicznym opisem
+języka~\cite{KlabnikNichols2023}, a~rygor reprodukowalności wynika z~metodyki analizy wyjścia
+symulacji stochastycznej~\cite{LawSim2015}.
+
+\section{Silnik symulacji --- pętla \code{tick()}}
+\label{sec:impl-tick}
+
+Sercem rdzenia jest struktura \code{Simulation}, która jest właścicielem (ang.\ \emph{owner})
+całego stanu świata: sieci \code{network}, mapy pociągów \code{trains} (\code{SlotMap}), wektora
+typów opóźnień \code{delay\_types}, parametrów \code{params}, licznika klatek \code{frame},
+kolektora statystyk \code{stats} oraz --- co kluczowe --- pojedynczego generatora liczb
+pseudolosowych \code{rng: StdRng}. Dodatkowo struktura przechowuje stan reżimów zakłóceń
+(\code{regime\_active\_until}) oraz opcjonalnie zarejestrowane trajektorie pociągów do wykresu
+ruchu. Skupienie całego stanu w~jednej strukturze, której wyłącznym właścicielem jest silnik,
+gwarantuje, że żadne losowanie nie może obejść głównego generatora --- jest to fundament
+determinizmu opisanego w~\cref{sec:impl-kolejnosc-typow}.
+
+\begin{definicja}[Tick symulacyjny]
+\label{def:tick}
+\emph{Tickiem} nazywamy elementarny krok symulacji odpowiadający jednej minucie czasu
+modelowanego. Wywołanie metody \code{tick()} przesuwa stan świata z~klatki $f$ do klatki $f+1$,
+wykonując w~ustalonej kolejności cztery fazy: spawn, ruch, fazę opóźnień oraz rejestrację
+trajektorii.
+\end{definicja}
+
+\subsection{Cztery fazy ticku}
+
+Metoda \code{tick()} realizuje sekwencję zdarzeń opisaną w~\cref{ch:model}. \Cref{alg:tick}
+przedstawia ją w~postaci pseudokodu wiernie odwzorowującego strukturę kodu źródłowego
+z~\code{dds-core/src/sim.rs}. Zwracamy uwagę na to, że \emph{kolejność} faz nie jest dowolna:
+najpierw pojawiają się nowe pociągi, dopiero potem porusza się je i~na samym końcu nakłada
+opóźnienia. Dzięki temu pociąg powołany w~klatce $f$ może zostać dotknięty zdarzeniem już w~tej
+samej klatce, ale wyłącznie po tym, jak zostanie zarejestrowany na pierwszym szlaku.
+
+\begin{algorithm}[t]
+\caption{Pojedynczy krok symulacji \code{tick()} (jedna minuta)}
+\label{alg:tick}
+\begin{algorithmic}[1]
+\Require stan świata w~klatce \code{frame}; generator \code{rng}
+\Statex \textbf{Faza 1 --- spawn pociągów}
+\State $\mathit{toSpawn} \gets \{\, \text{id} : \text{stan}=\textsc{NotStarted} \wedge \code{start\_frame}=\code{frame}\,\}$
+\ForAll{$\text{id} \in \mathit{toSpawn}$}
+  \State ustaw stan na \textsc{Running}, $\code{FoE}\gets 0$, zarejestruj na pierwszym szlaku trasy
+  \State $\code{pos}\gets\code{pos\_prev}\gets$ pozycja stacji startowej; $\code{v\_max}\gets v_{\max}$ pierwszego szlaku
+\EndFor
+\Statex \textbf{Faza 2 --- ruch pociągów biegnących}
+\ForAll{id : stan $=$ \textsc{Running}}
+  \State $\code{pos\_prev}\gets\code{pos}$;\quad $\code{FoE} \gets \code{FoE}+1$
+  \If{$\code{FoE}-\Tc > \code{cancel\_delay\_threshold}$} \State anuluj pociąg; \textbf{kontynuuj}
+  \ElsIf{$\code{current\_delay}>0$} \State $\code{current\_delay}\gets\code{current\_delay}-1$ \Comment{czeka, nie rusza się}
+  \Else{} \State przesuń: $\code{progress\_km} \mathrel{+}= \code{v\_max}/60$; obsłuż przejścia między szlakami; interpoluj \code{pos}
+  \EndIf
+\EndFor
+\Statex \textbf{Faza 3 --- nakładanie opóźnień (stała kolejność typów)}
+\For{$k \gets 0$ \textbf{to} $|\code{delay\_types}|-1$}
+  \State $\mathit{mult} \gets \Call{UpdateRegime}{k}$ \Comment{zużywa RNG tylko, gdy typ ma reżim}
+  \If{$\mathit{mult} \le 0$} \textbf{kontynuuj} \EndIf
+  \If{wyzwalanie globalne (Bernoulli/Poisson)}
+    \State $p \gets \code{parity\_probability}(k)\cdot \mathit{mult}$
+    \If{$\code{rng.gen}()<p$} \State $\mathit{hit}\gets$\Call{PickEligibleTrain}{}; \Call{ApplyDelay}{$k,\mathit{hit}$} \EndIf
+  \ElsIf{wyzwalanie ekspozycyjne (PerTrainMinute / PerTrackKmMinute)}
+    \ForAll{id : pociąg uprawniony}
+      \State $p \gets 1-\exp(-\mathit{rate}\cdot \mathit{mult}\,[\cdot\,\mathit{len\_km}])$
+      \If{$\code{rng.gen}()<p \wedge \text{wciąż uprawniony}$} \Call{ApplyDelay}{$k,\text{id}$} \EndIf
+    \EndFor
+  \EndIf
+\EndFor
+\Statex \textbf{Faza 4 --- rejestracja trajektorii i~zegar}
+\If{\code{record\_trajectories}}
+  \ForAll{id : stan $=$ \textsc{Running}} dopisz $(\code{frame}, \text{dystans skumulowany})$ \EndFor
+\EndIf
+\State $\code{frame} \gets \code{frame}+1$
+\end{algorithmic}
+\end{algorithm}
+
+Warto zwrócić uwagę na technikę zbierania identyfikatorów do osobnego wektora przed iteracją
+(np.\ \code{to\_spawn}, \code{running}). Wynika ona bezpośrednio z~reguł \emph{pożyczania}
+w~języku Rust: nie można jednocześnie iterować po niemutowalnej referencji do \code{self.trains}
+i~mutować poszczególnych pociągów wewnątrz pętli. Materializacja listy identyfikatorów rozdziela
+fazę odczytu (filtrowanie) od fazy zapisu (modyfikacja), co kompilator weryfikuje statycznie. Ta
+sama konstrukcja, oprócz spełnienia reguł języka, ustala \emph{deterministyczny porządek}
+przetwarzania pociągów --- jest on zgodny z~kolejnością iteracji \code{SlotMap}, identyczną dla
+tego samego scenariusza.
+
+\subsection{Faza ruchu i~anulowanie}
+
+Faza 2 realizowana jest przez metodę \code{step\_train}. Najpierw zapisuje ona bieżącą pozycję do
+\code{pos\_prev} (potrzebną do interpolacji renderu, \cref{sec:impl-interpolacja}) oraz inkrementuje
+\code{frames\_of\_existence} (\code{FoE}). Inkrementacja zachodzi \emph{w~każdej} klatce, także
+podczas oczekiwania --- jest to zgodne z~definicją opóźnienia całkowitego pociągu jako
+$\code{FoE}-\Tc$ (\cref{ch:model}). Następnie sprawdzany jest warunek anulowania: jeśli
+$\code{FoE}-\Tc$ przekracza \code{cancel\_delay\_threshold} (domyślnie \num{500} min), pociąg
+przechodzi do stanu \textsc{Cancelled}. Dopiero potem rozstrzyga się alternatywa: pociąg
+oczekujący ($\code{current\_delay}>0$) zmniejsza pozostały czas oczekiwania o~jedną minutę i~stoi
+w~miejscu; pociąg gotowy wykonuje krok ruchu.
+
+\begin{uwaga}
+Kolejność warunków w~\code{step\_train} ma znaczenie semantyczne. Sprawdzenie anulowania
+poprzedza sprawdzenie oczekiwania, więc pociąg, którego skumulowane opóźnienie przekroczyło próg,
+zostaje anulowany niezależnie od tego, czy akurat oczekuje. Odzwierciedla to operacyjną zasadę
+odwoływania pociągów nadmiernie opóźnionych, zgodną z~klasyfikacją UTK~\cite{UTK2023} oraz
+z~praktyką prowadzenia ruchu~\cite{PLKIr1}.
+\end{uwaga}
+
+Sam ruch w~metodzie \code{move\_train} polega na zwiększeniu \code{progress\_km} o~krok
+$\code{v\_max}/60$ kilometra (gdyż $v_{\max}$ wyrażone jest w~km/h, a~tick to jedna minuta). Pętla
+\code{loop} obsługuje przypadek, gdy w~jednej klatce pociąg przekracza granicę szlaku, ewentualnie
+kilku krótkich szlaków naraz: nadwyżkę dystansu (\code{carry}) przenosi się na kolejny odcinek.
+Funkcja pomocnicza \code{next\_leg} rozstrzyga, czy pociąg przechodzi na następny szlak trasy, czy
+zawraca (mechanizm \code{back\_and\_forth} z~licznikiem \code{trips\_remaining}), czy też kończy
+bieg. Po ustaleniu bieżącego szlaku pozycja ekranowa wyliczana jest przez liniową interpolację
+\code{lerp} pomiędzy stacjami będącymi końcami szlaku, proporcjonalnie do ułamka przebytej
+długości.
+
+\subsection{Stała kolejność typów a~determinizm}
+\label{sec:impl-kolejnosc-typow}
+
+Faza 3 iteruje po typach opóźnień indeksem $k$ rosnącym od $0$ do $|\code{delay\_types}|-1$.
+Kolejność ta jest \emph{stała} --- wynika z~porządku, w~jakim typy zostały wczytane ze scenariusza,
+i~nie ulega zmianie między przebiegami. Jest to celowa i~krytyczna decyzja projektowa.
+
+\begin{twierdzenie}[Determinizm konsumpcji RNG]
+\label{tw:determinizm-rng}
+Jeżeli zbiór typów opóźnień, ich kolejność oraz ziarno generatora są ustalone, to ciąg wartości
+pobieranych z~generatora \code{rng} podczas pełnego przebiegu jest jednoznacznie wyznaczony przez
+trójkę $(\text{ziarno},\ \text{scenariusz},\ \text{tryb})$.
+\end{twierdzenie}
+
+\begin{proof}[Szkic uzasadnienia]
+Generator \code{StdRng} jest deterministyczną funkcją stanu; każde wywołanie \code{gen} lub
+\code{sample} przekształca stan w~sposób jednoznaczny. Wszystkie fazy ticku odwiedzają pociągi
+i~typy opóźnień w~porządku zależnym wyłącznie od danych scenariusza (kolejność \code{SlotMap}
+i~wektora \code{delay\_types}). Skoro żadne losowanie nie korzysta z~innego źródła entropii (brak
+\code{thread\_rng} czy zegara systemowego), to liczba i~kolejność losowań w~każdej klatce są
+identyczne dla dwóch przebiegów o~tym samym ziarnie. Indukcyjnie względem numeru klatki ciąg stanów
+generatora --- a~więc i~ciąg próbek --- jest wyznaczony jednoznacznie.\qedhere
+\end{proof}
+
+Gdyby kolejność typów ustalano np.\ przez iterację po niedeterministycznej strukturze (jak
+\code{HashMap} ze losowym ziarnem), to dla tego samego ziarna RNG kolejne typy pobierałyby próbki
+w~różnej kolejności, łamiąc reprodukowalność. Z~tego samego powodu w~\cref{sec:impl-statystyki}
+statystyki gromadzone są w~\code{BTreeMap}, a~nie w~\code{HashMap}. Reprodukowalność jest twardym
+wymogiem narzędzia analitycznego: bez niej nie sposób porównywać wariantów scenariusza ani
+weryfikować wyników~\cite{LawSim2015,LEcuyer2012rng}.
+
+\subsection{Wyzwalanie globalne i~ekspozycyjne}
+
+Ciało fazy 3 rozgałęzia się na dwie ścieżki zależnie od wariantu \code{TriggerSpec}. Dla
+wyzwalaczy \emph{globalnych} (\code{Bernoulli}, \code{Poisson}) wykonuje się dokładnie jeden rzut
+na tick: prawdopodobieństwo $p=\code{parity\_probability}(k)\cdot\mathit{mult}$ porównuje się
+z~pojedynczą próbką jednostajną. W~przypadku trafienia metoda \code{pick\_eligible\_train} losuje
+jednego uprawnionego pociąg (jeden zakres \code{gen\_range}), po czym wywoływane jest
+\code{apply\_delay}. Dla wyzwalaczy \emph{ekspozycyjnych} (\code{PerTrainMinute},
+\code{PerTrackKmMinute}) iteruje się po wszystkich uprawnionych pociągach i~każdy niezależnie
+przechodzi własny rzut Bernoulliego z~prawdopodobieństwem hazardu $p=1-e^{-\mathit{rate}\cdot
+\mathit{mult}[\cdot\,\mathit{len}]}$. Ta różnica w~konsumpcji RNG --- jeden rzut vs.\ rzut na
+pociąg --- czyni zapadalność w~modelu ekspozycyjnym proporcjonalną do rozmiaru sieci, co jest
+zgodne z~rzeczywistym sposobem wyrażania niezawodności kolejowej (zdarzenia na pociągo-godzinę,
+na milion pociągo-kilometrów)~\cite{YuanHansen2007,BukerSeybold2012}.
+
+Definicja „pociągu uprawnionego'' jest jednolita: pociąg w~stanie \textsc{Running}
+o~$\code{current\_delay}=0$. Po każdym potencjalnym losowaniu w~pętli ekspozycyjnej ponawia się
+sprawdzenie \code{is\_eligible}, ponieważ wcześniejsze trafienie w~tej samej klatce mogło już
+nadać pociągowi opóźnienie (kaskada \code{apply\_delay} modyfikuje \code{current\_delay}). Zapobiega
+to podwójnemu opóźnieniu tego samego pociągu w~jednej minucie i~odpowiada wymaganiu z~modelu, by
+zdarzenie dotykało tylko pociągów aktualnie jadących bez opóźnienia.
+
+\section{Próbkowanie rozkładów prawdopodobieństwa}
+\label{sec:impl-rozklady}
+
+Wielkości opóźnień i~czasy trwania reżimów są zmiennymi losowymi o~ciężkich ogonach;
+scharakteryzowanie tych ogonów (P95/P99) jest właściwym celem narzędzia, dlatego wielkości
+\emph{próbkuje się} z~dopasowanych rozkładów, a~nie wylicza ze sztywnej formuły. Rodziny
+log-normalna oraz gamma/Weibulla są najczęściej przywoływane w~literaturze modelowania opóźnień
+kolejowych~\cite{Yuan2006,BriggsBeck2007,JohnsonKotz1994}, podczas gdy rozkłady wykładniczy
+i~jednostajny służą wygodzie modelowania (np.\ czasów między zdarzeniami).
+
+Typ wyliczeniowy \code{Distribution} obejmuje sześć wariantów: \code{Constant}, \code{Uniform},
+\code{Exponential}, \code{Lognormal}, \code{Gamma} i~\code{Weibull}. Każdy udostępnia dwie metody:
+\code{sample} (losowanie pojedynczej próbki z~głównego generatora) oraz \code{mean} (postać
+zamknięta wartości oczekiwanej, używana do deterministycznego podglądu w~edytorze). Próbkowanie
+opiera się na bibliotece \code{rand\_distr}, z~jednym istotnym wyjątkiem: średnia rozkładu Weibulla
+wymaga funkcji gamma Eulera $\Gamma(\cdot)$, którą wyliczamy przez \code{libm::tgamma}.
+
+\begin{rust}
+pub fn sample(&self, rng: &mut StdRng) -> f64 {
+    let v = match *self {
+        Distribution::Constant { value } => value,
+        Distribution::Uniform { low, high } => {
+            let (lo, hi) = if low <= high { (low, high) } else { (high, low) };
+            lo + rng.gen::<f64>() * (hi - lo)
+        }
+        Distribution::Exponential { mean } => match Exp::new(1.0 / mean.max(f64::MIN_POSITIVE)) {
+            Ok(d) if mean > 0.0 => rng.sample(d),
+            _ => 0.0,
+        },
+        Distribution::Lognormal { mu, sigma } =>
+            if sigma <= 0.0 { mu.exp() }
+            else { LogNormal::new(mu, sigma).map(|d| rng.sample(d)).unwrap_or(0.0) },
+        Distribution::Gamma { shape, scale } => /* analogicznie */ 0.0,
+        Distribution::Weibull { shape, scale } => /* analogicznie */ 0.0,
+    };
+    v.max(0.0) // próbki obcinane do wartości nieujemnych
+}
+\end{rust}
+
+Trzy decyzje projektowe zasługują na komentarz. Po pierwsze, wynik jest \emph{obcinany} do wartości
+nieujemnych przez \code{v.max(0.0)}: czas opóźnienia nie może być ujemny, a~rozkład log-normalny
+i~gamma z~definicji przyjmują wartości dodatnie. Po drugie, parametry niepoprawne (np.\ ujemna
+skala, zerowa średnia) nie wywołują paniki --- metoda zwraca wartość bezpieczną (zero lub średnią),
+co czyni silnik odpornym na błędne dane scenariusza wczytane z~pliku. Po trzecie, wszystkie
+losowania przepływają przez przekazany \code{rng}, co jest warunkiem koniecznym determinizmu
+(\cref{tw:determinizm-rng}).
+
+\begin{tabular}{@{}llll@{}}
+\toprule
+Rozkład & Parametryzacja & Średnia (postać zamknięta) & Zastosowanie \\
+\midrule
+\Exponential & średnia $\mu$, $\lambda=1/\mu$ & $\mu$ & czas trwania reżimu (ZWA) \\
+\Lognormal   & $(\mu,\sigma)$ & $e^{\mu+\sigma^2/2}$ & wielkość AL, WCZ \\
+\Gammadist   & kształt $k$, skala $\theta$ & $k\theta$ & wielkość ASRK \\
+\Weibull     & kształt $k$, skala $\lambda$ & $\lambda\,\Gamma(1+1/k)$ & alternatywa ogona \\
+\Uniform     & $[a,b]$ & $(a+b)/2$ & modelowanie pomocnicze \\
+\bottomrule
+\end{tabular}
+
+Powyższa tabela zestawia parametryzacje i~wartości oczekiwane sześciu rozkładów (pominięto trywialny
+\code{Constant} o~średniej $v$). Postaci zamknięte średnich służą do dwóch celów: deterministycznego
+podglądu w~edytorze formuł oraz testów jednostkowych --- w~\code{dist.rs} test
+\code{means\_match\_closed\_form} sprawdza, że średnia empiryczna z~\num{200000} próbek różni się od
+postaci zamkniętej o~mniej niż \SI{5}{\percent}, dla każdego z~rozkładów. Jest to klasyczny zabieg
+walidacji generatora przez zgodność momentów~\cite{LawSim2015}.
+
+\section{Ruch, wielkość i~propagacja kaskadowa}
+\label{sec:impl-propagacja}
+
+Metoda \code{apply\_delay} stanowi serce mechanizmu propagacji. Otrzymuje indeks typu $k$ oraz
+identyfikator pociągu dotkniętego \code{hit}. Ustala szlak, na którym pociąg się znajduje, oraz
+listę \code{on\_track} pociągów aktualnie na tym szlaku (w~kolejności rejestracji). Pozycja
+pociągu dotkniętego w~tej liście (\code{idx}) wyznacza punkt początkowy kaskady. Kluczowy jest
+fragment, w~którym \emph{jednokrotnie} losuje się surową wielkość \code{base\_raw}, po czym iteruje
+po kolejnych pociągach, nakładając ułamki tej samej próbki.
+
+\begin{rust}
+let dt = self.delay_types[k].clone();
+let hit_tc = self.trains[hit].anticipated_travel_time as f64;
+// JEDNO losowanie wielkości na całe zdarzenie:
+let base_raw = dt.impact.base_raw_sampled(hit_tc, double, &mut self.rng);
+let last = dt.propagation.last_until() as usize;
+
+for (i, &tid) in on[idx..].iter().take(last + 1).enumerate() {
+    let minutes = if i == 0 {
+        dt.impact.rounding.apply(base_raw)              // pojazd dotknięty
+    } else {
+        match dt.propagation.stage_for(i as u32) {       // kolejne pociągi
+            Some(stage) => dt.impact.rounding.apply(stage.formula.eval(base_raw)),
+            None => continue,
+        }
+    };
+    if minutes > 0 {
+        if let Some(t) = self.trains.get_mut(tid) {
+            t.current_delay = t.current_delay.saturating_add(minutes as u32);
+        }
+        self.stats.record_event(frame, &dt.code, tid, minutes, i);
+    }
+}
+\end{rust}
+
+Logika ta wprost realizuje wzory propagacji z~\cref{ch:model}. Dla pociągu dotkniętego ($i=0$)
+opóźnienie to zaokrąglona surowa wielkość. Dla pociągu o~indeksie $i\ge 1$ wybiera się pierwszy
+etap propagacji, dla którego $i\le\mathit{until}$, i~oblicza opóźnienie jako zaokrąglone
+\code{stage.formula.eval(base\_raw)}, gdzie \code{FracOfImpact}$(v)$ daje $v\cdot\code{base\_raw}$,
+a~\code{Const}$(v)$ daje $v$. Istotne jest, że \emph{wszystkie} etapy odwołują się do tej samej
+zmiennej \code{base\_raw}: kaskada podąża za pierwotnym, wylosowanym opóźnieniem pojazdu
+dotkniętego. Opóźnienia akumulują się w~\code{current\_delay} przez \code{saturating\_add}, co
+zabezpiecza przed przepełnieniem przy patologicznych danych.
+
+\begin{przyklad}[Deterministyczna propagacja AL]
+\label{prz:al-prop}
+Rozważmy typ AL o~$\Tc=120$ min i~formule bazowej \code{FracOfTc}$(0{,}5)$ z~zaokrągleniem w~górę.
+Surowa wielkość to $\code{base\_raw}=0{,}5\cdot 120 = 60$, więc pociąg dotknięty otrzymuje
+$\ceil{60}=60$ min. Propagacja ma dwa etapy: do $i\le 3$ ułamek $0{,}142857\approx 1/7$, do
+$i\le 6$ ułamek $0{,}071428\approx 1/14$. Pociągi $k_1$--$k_3$ dostają zatem
+$\ceil{60\cdot 0{,}142857}=\ceil{8{,}57}=9$ min, a~pociągi $k_4$--$k_6$:
+$\ceil{60\cdot 0{,}071428}=\ceil{4{,}29}=5$ min. Jest to data-driven odwzorowanie „Przykładu
+nr~2'' z~oryginalnego prototypu; test jednostkowy \code{al\_readme\_example} w~\code{delay.rs}
+potwierdza wartości $60$, $9$ i~$5$ min.
+\end{przyklad}
+
+\begin{uwaga}[Kolejność rejestracji a~geografia]
+Lista \code{on\_track} jest uporządkowana \emph{według kolejności wjazdu} pociągów na szlak, a~nie
+ściśle według ich pozycji geograficznej wzdłuż szlaku. W~typowych scenariuszach (pociągi wjeżdżające
+sekwencyjnie z~tej samej strony) oba porządki się pokrywają, jednak przy pociągach jadących
+w~przeciwnych kierunkach lub o~różnych prędkościach mogą się rozejść. Jest to świadome uproszczenie
+przejęte z~oryginalnego modelu; jego wpływ na wyniki dyskutujemy w~\cref{ch:weryfikacja}. Modelowanie
+propagacji wtórnej (knock-on) w~pełni geograficznie wymaga śledzenia następstwa
+blokowego~\cite{Goverde2010,Pachl2021}, co wykracza poza zakres obecnej implementacji.
+\end{uwaga}
+
+\subsection{Reżimy zakłóceń}
+
+Mnożnik hazardu $\mathit{mult}$ pochodzi z~metody \code{update\_regime}, wywoływanej na początku
+przetwarzania każdego typu. Typ bez reżimu jest zawsze aktywny i~zwraca $1{,}0$, nie zużywając przy
+tym ani jednej próbki RNG --- jest to istotne dla \cref{tw:determinizm-rng}, gdyż dodanie reżimu do
+jednego typu nie może niejawnie zmienić ciągu losowań innych typów poza zaplanowanym miejscem. Dla
+typu z~reżimem stan przechowywany jest w~\code{regime\_active\_until[k]} jako numer klatki, do której
+trwa bieżący epizod. Gdy epizod jest aktywny, metoda zwraca \code{hazard\_multiplier}; gdy nie ---
+z~prawdopodobieństwem \code{start\_prob\_per\_min} rozpoczyna nowy epizod o~czasie trwania
+wylosowanym z~rozkładu \code{duration}, a~w~przeciwnym razie zwraca $0$, co całkowicie wygasza
+wyzwalanie typu w~tej minucie. Mechanizm ten naprawia założenie niezależności pojedynczych zdarzeń:
+zakłócenia (np.\ pogodowe) klastrują się w~czasie i~w~sieci, tworząc proces typu on/off zgodny
+z~modelami fazowymi propagacji opóźnień~\cite{MeesterMuns2007,BukerSeybold2012}.
+
+\section{Statystyki i~determinizm wyjścia}
+\label{sec:impl-statystyki}
+
+Kolektor \code{StatsCollector} gromadzi dwa rodzaje danych: wektor zdarzeń \code{events} (każde
+nałożone opóźnienie wraz z~klatką, kodem typu, pociągiem i~indeksem follower'a) oraz mapę wyników
+\code{outcomes} indeksowaną przez \code{TrainId}. Mapa wyników jest typu \code{BTreeMap}, nie
+\code{HashMap} --- to kolejna decyzja warunkująca reprodukowalność.
+
+\begin{twierdzenie}[Determinizm wyjścia bajtowego]
+\label{tw:btreemap}
+Dla ustalonej trójki $(\text{ziarno},\ \text{scenariusz},\ \text{tryb})$ kolejność wierszy
+w~eksporcie CSV oraz w~zrzucie surowych próbek jest identyczna między przebiegami.
+\end{twierdzenie}
+
+\begin{proof}[Szkic]
+Na mocy \cref{tw:determinizm-rng} zbiór i~wartości wyników są wyznaczone jednoznacznie. Iteracja po
+\code{BTreeMap} odbywa się w~porządku rosnących kluczy \code{TrainId}, niezależnym od historii
+wstawień i~od ziarna haszowania. Zatem kolejność wierszy zależy wyłącznie od deterministycznego
+zbioru kluczy, więc jest powtarzalna.\qedhere
+\end{proof}
+
+Podstawową próbką do analizy rozkładowej jest \code{significant\_delays}: opóźnienia całkowite
+pociągów zakończonych, których wartość osiąga próg \code{min\_stat\_delay} (domyślnie \num{5} min).
+Próg ten realizuje regułę UTK, w~myśl której drobne opóźnienia są rejestrowane, lecz wyłączane
+z~agregatów~\cite{UTK2023}. Na tej próbce liczone są: średnie opóźnienie istotne, histogram kubełkowy
+oraz percentyle.
+
+Percentyle wyznacza funkcja \code{percentile\_sorted} metodą interpolacji liniowej na posortowanej
+próbce. Dla zadanego $q\in[0,100]$ oblicza się rangę $r=(q/100)\cdot(n-1)$, a~następnie interpoluje
+między elementami o~indeksach $\floor{r}$ i~$\ceil{r}$:
+\begin{equation}
+\label{eq:percentyl}
+P(q) = x_{\floor{r}} + \bigl(r-\floor{r}\bigr)\,\bigl(x_{\ceil{r}} - x_{\floor{r}}\bigr),
+\qquad r = \frac{q}{100}\,(n-1).
+\end{equation}
+Przypadki brzegowe ($n=0$, $n=1$) są obsługiwane osobno (zwrot $0$ lub jedynego elementu). Ta sama
+procedura, zastosowana do puli wszystkich istotnych opóźnień z~przebiegu Monte Carlo, daje wyniki
+referencyjne raportowane w~\cref{ch:wyniki}: dla \num{2000} przebiegów przykładu stochastycznego
+pula liczy $n=\num{4505}$ opóźnień o~średniej \num{52,2} min, z~$P50=\num{31}$, $P90=\num{122}$,
+$P95=\num{172}$, $P99=\num{333}$ oraz maksimum \num{500} min. Ciężki ogon (silny wzrost percentyli
+od $P90$ wzwyż) jest widoczną cechą tych danych i~potwierdza zasadność modelowania
+rozkładowego~\cite{BriggsBeck2007,Yuan2006}.
+
+\section{Interfejs graficzny w~\code{egui} (immediate mode)}
+\label{sec:impl-gui}
+
+Aplikacja desktopowa \code{dds-app} zbudowana jest na bibliotece \code{egui} działającej
+w~paradygmacie \emph{immediate mode}~\cite{egui}: interfejs nie jest trwałym drzewem widżetów, lecz
+jest \emph{odtwarzany od nowa w~każdej klatce} renderowania na podstawie bieżącego stanu aplikacji.
+Stan aplikacji zamknięty jest w~strukturze \code{DdsApp}, a~całą logikę klatki realizuje metoda
+\code{update} implementująca cechę \code{eframe::App}.
+
+\begin{rust}
+fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    if self.mode != AppMode::EditMap {
+        let dt = ctx.input(|i| i.stable_dt) as f64;       // czas realny od ostatniej klatki
+        self.alpha = self.clock.advance(&mut self.sim, dt); // krok symulacji o stałym Δt
+    }
+    self.top_bar(ctx);
+    self.transport_bar(ctx);
+    self.side_panel(ctx);
+    self.map_panel(ctx);
+    // ... okna edytora opóźnień i wykresów rozkładu ...
+    if self.mode != AppMode::EditMap && !self.clock.paused && !self.sim.all_done() {
+        ctx.request_repaint();  // wymuszenie kolejnej klatki: animacja
+    }
+}
+\end{rust}
+
+Na uwagę zasługuje rozdzielenie \emph{czasu realnego} (sterującego płynnością animacji) od
+\emph{czasu symulacji} (dyskretnych ticków). W~trybie symulacji aplikacja jawnie żąda kolejnej
+klatki renderowania (\code{request\_repaint}), aż wszystkie pociągi dotrą do celu; w~trybie edycji
+mapy symulacja jest zamrożona, a~przerysowanie następuje tylko w~reakcji na interakcję użytkownika.
+
+\subsection{Kamera: transformacja świat$\leftrightarrow$ekran}
+\label{sec:impl-kamera}
+
+Mapa sieci rysowana jest we współrzędnych \emph{świata} (płótna, traktowanych jako kilometry),
+natomiast \code{egui} operuje pikselami ekranu. Pośredniczy w~tym struktura \code{Camera}
+o~dwóch parametrach: \code{center} (punkt świata wyświetlany w~centrum widoku) oraz \code{scale}
+(liczba pikseli na jednostkę świata). Niech $\mathbf{c}$ oznacza środek prostokąta widoku
+w~pikselach, $\mathbf{w}$ --- punkt świata, $s$ --- skalę, a~$\mathbf{C}$ --- \code{center}. Wówczas
+przekształcenie świat$\to$ekran oraz odwrotne ekran$\to$świat dane są wzorami:
+\begin{align}
+\label{eq:to-screen}
+\mathbf{p}_{\text{ekran}} &= \mathbf{c} + s\,(\mathbf{w} - \mathbf{C}),\\
+\label{eq:to-world}
+\mathbf{w} &= \frac{\mathbf{p}_{\text{ekran}} - \mathbf{c}}{s} + \mathbf{C}.
+\end{align}
+Wzory~\eqref{eq:to-screen}--\eqref{eq:to-world} są względem siebie odwrotne, co jest niezbędne do
+spójnego działania interakcji: przesuwania (pan) i~przybliżania (zoom). Przesuwanie modyfikuje
+\code{center} o~przeskalowany wektor przeciągnięcia. Przybliżanie wokół kursora wykorzystuje
+technikę „zakotwiczenia'': przed zmianą skali zapamiętuje się punkt świata pod kursorem
+(\code{before} przez \eqref{eq:to-world}), zmienia skalę (z~ograniczeniem do przedziału
+$[0{,}05;\,40]$), po czym koryguje \code{center} tak, aby ten sam punkt świata znalazł się znów pod
+kursorem. Dzięki temu obiekt wskazywany myszą pozostaje nieruchomy podczas zoomu --- standardowe
+oczekiwanie ergonomiczne edytora mapy. Metoda \code{fit} dopasowuje widok do prostokąta otaczającego
+wszystkie stacje z~marginesem $0{,}85$, ustalając wspólną skalę jako mniejszą z~proporcji poziomej
+i~pionowej.
+
+\subsection{Edytor map: narzędzia, hit-testing, walidacja na żywo}
+\label{sec:impl-edytor-map}
+
+Edytor map udostępnia cztery narzędzia (typ \code{EditorTool}): \emph{Wybierz/przesuń},
+\emph{+Stacja}, \emph{+Szlak} oraz \emph{Usuń}. Każde kliknięcie i~przeciągnięcie obsługiwane jest
+w~metodzie \code{handle\_editing}, która rozgałęzia się na bieżące narzędzie. Narzędzie
+\emph{Wybierz} przeciąga stację, jeśli pod kursorem w~chwili rozpoczęcia przeciągania znajdowała się
+stacja (\code{hit\_station}), w~przeciwnym razie przesuwa kamerę. Narzędzie \emph{+Szlak} działa
+dwufazowo: pierwsze kliknięcie zapamiętuje stację początkową (\code{track\_start}), drugie ją łączy
+z~wybraną stacją końcową, rysując w~międzyczasie „gumową'' linię podglądu od stacji startowej do
+kursora.
+
+Wykrywanie trafień (hit-testing) odbywa się w~przestrzeni ekranu, ponieważ to tam działa kursor.
+Trafienie stacji to test odległości euklidesowej punktu kursora od ekranowej pozycji stacji
+(promień \num{9} px, wybór najbliższej). Trafienie szlaku wykorzystuje funkcję \code{point\_seg\_dist}
+--- odległość punktu od odcinka --- obliczaną przez rzut na odcinek z~obcięciem parametru do
+$[0,1]$:
+\begin{equation}
+\label{eq:point-seg}
+t^\star = \mathrm{clamp}\!\left(\frac{(\mathbf{p}-\mathbf{a})\cdot(\mathbf{b}-\mathbf{a})}
+{\lVert\mathbf{b}-\mathbf{a}\rVert^2},\,0,\,1\right),
+\qquad d = \bigl\lVert \mathbf{p} - \bigl(\mathbf{a}+t^\star(\mathbf{b}-\mathbf{a})\bigr)\bigr\rVert.
+\end{equation}
+Szlak uznaje się za trafiony, gdy $d\le 6$ px (z~wyborem najbliższego). Operacje edycyjne podlegają
+\emph{walidacji na żywo}, realizującej niezmienniki formatu scenariusza
+(\cref{ch:architektura}): dodanie szlaku odrzuca się, gdy oba końce to ta sama stacja albo gdy
+szlak o~takich końcach już istnieje; usunięcie stacji blokuje się, dopóki incydentny jest do niej
+choć jeden szlak; usunięcie szlaku blokuje się, gdy jest on używany przez trasę pociągu. Panel
+boczny na bieżąco sygnalizuje spójność grafu: lista \emph{izolowanych stacji}
+(\code{isolated\_stations}) jest przeliczana w~każdej klatce, a~komunikat zmienia się z~„graf
+spójny'' na ostrzeżenie. Przy wyjściu z~edytora wywoływana jest \code{enter\_simulate}, która
+przepuszcza scenariusz przez pełny cykl \code{to\_file}$\to$\code{build}, przeliczając $\Tc$
+i~odrzucając mapę niepoprawną --- użytkownik nie może uruchomić symulacji na danych łamiących
+niezmienniki.
+
+\subsection{Edytor typów opóźnień: rekurencyjny edytor formuły i~podgląd}
+\label{sec:impl-edytor-opoznien}
+
+Najbardziej rozbudowanym fragmentem interfejsu jest okno \emph{Typy opóźnień}. Odzwierciedla ono
+data-driven strukturę typu opóźnienia: osobne sekcje dla wyzwalania, reżimu, wielkości (impaktu)
+i~propagacji. Centralnym elementem jest \emph{rekurencyjny edytor formuły} \code{formula\_editor},
+który odwzorowuje zamkniętą gramatykę \code{DelayFormula}. Ponieważ warianty \code{DoubleIfSingleTrack}
+i~\code{Scale} zawierają \emph{zagnieżdżoną} podformułę (\code{Box<DelayFormula>}), edytor wywołuje
+sam siebie ze zwiększoną głębokością, wcinając podformułę wizualnie.
+
+\begin{rust}
+fn formula_editor(ui: &mut egui::Ui, f: &mut DelayFormula, depth: usize) {
+    ui.push_id(("formula", depth), |ui| {
+        let mut kind = formula_kind(f);
+        // ComboBox wyboru wariantu; zmiana → podstaw domyślną formułę danego rodzaju
+        if kind != formula_kind(f) { *f = default_formula(kind); }
+        match f {
+            DelayFormula::FracOfTc { num } => num_row(ui, "× Tc", num, 0.01),
+            DelayFormula::Scale { by, inner } => {
+                num_row(ui, "współczynnik", by, 0.1);
+                ui.indent("inner", |ui| formula_editor(ui, inner, depth + 1)); // rekurencja
+            }
+            DelayFormula::DoubleIfSingleTrack { inner } =>
+                ui.indent("inner", |ui| formula_editor(ui, inner, depth + 1)),  // rekurencja
+            DelayFormula::Sample { distribution } => distribution_editor(ui, distribution),
+            // ... pozostałe warianty ...
+            _ => {}
+        }
+    });
+}
+\end{rust}
+
+Parametr \code{depth} pełni podwójną rolę: steruje wcięciem oraz --- co istotne w~immediate mode ---
+nadaje unikalne identyfikatory widżetom przez \code{push\_id}. W~paradygmacie immediate mode każdy
+widżet potrzebuje stabilnego, jednoznacznego identyfikatora; bez rozróżnienia po głębokości
+zagnieżdżone pola tej samej formuły kolidowałyby ze sobą. Zamknięta gramatyka formuły (mała enumeracja,
+a~nie interpreter wyrażeń) sprawia, że edytor formy nigdy nie napotka konstrukcji, której nie potrafi
+zserializować ani zwalidować --- każdy stan edytora odpowiada poprawnemu, zapisywalnemu typowi
+opóźnienia.
+
+Okno zawiera \emph{podgląd na żywo} (\code{preview}): przy ustalonym $\Tc=120$ min losuje
+\num{4000} próbek surowej wielkości pojazdu dotkniętego z~bieżącej formuły (przez
+\code{base\_raw\_sampled}), sortuje je i~wyświetla histogram wraz z~odczytem percentyli
+$P50/P90/P95/P99$ oraz pionowym znacznikiem $P95$. Podgląd używa \emph{własnego} generatora
+o~stałym ziarnie (\code{0xDD5}), niezależnego od głównego \code{rng} silnika, dzięki czemu nie
+zaburza determinizmu właściwej symulacji, a~jednocześnie sam jest stabilny między klatkami.
+Histogram zmienia kształt natychmiast po edycji parametrów rozkładu --- użytkownik widzi „jak ciężki
+jest ogon'', co bezpośrednio wspiera kalibrację parametrów zakłóceń~\cite{Cui2016calibration,Medeossi2011}.
+
+\subsection{Interpolacja renderu i~zegar o~stałym kroku}
+\label{sec:impl-interpolacja}
+
+Symulacja postępuje skokowo, minuta po minucie, podczas gdy render odświeża się z~częstotliwością
+ekranu (zwykle \num{60} Hz). Aby ruch pociągów był płynny, render \emph{interpoluje} pozycję między
+stanem poprzedniego a~bieżącego ticku. Każdy pociąg przechowuje \code{pos\_prev} (pozycja przed
+ostatnim tickiem) i~\code{pos} (po nim); render rysuje punkt
+$\mathbf{r}=\mathrm{lerp}(\code{pos\_prev},\code{pos},\alpha)$, gdzie $\alpha\in[0,1)$ jest ułamkiem
+interpolacji zwracanym przez zegar.
+
+Zegar \code{SimClock} realizuje wzorzec \emph{stałego kroku czasowego} (ang.\ \emph{fixed timestep}):
+akumuluje czas realny pomnożony przez prędkość odtwarzania i~wykonuje pełne ticki, dopóki akumulator
+nie spadnie poniżej długości jednego kroku. Reszta akumulatora, znormalizowana długością kroku, jest
+ułamkiem interpolacji $\alpha$.
+
+\begin{rust}
+pub fn advance(&mut self, sim: &mut Simulation, real_dt: f64) -> f64 {
+    if self.paused { return 0.0; }
+    self.accumulator += real_dt * self.speed as f64;
+    let dur = self.frame_dur_secs.max(1e-6);
+    while self.accumulator >= dur && !sim.all_done() {
+        sim.tick();                      // zawsze pełne, dyskretne kroki
+        self.accumulator -= dur;
+    }
+    (self.accumulator / dur).clamp(0.0, 1.0)   // alpha do interpolacji renderu
+}
+\end{rust}
+
+Rozdzielenie kroku symulacji od kroku renderowania ma dwie zalety. Po pierwsze, \emph{logika
+symulacji pozostaje deterministyczna} niezależnie od liczby klatek na sekundę: tick zawsze odpowiada
+dokładnie jednej minucie, a~render jedynie „ogląda'' stan między tickami, nigdy go nie mutując. Ten
+sam \code{SimClock} obsługuje też pojedyncze kroki ręczne (\code{step\_once}) używane w~pasku
+sterowania. Po drugie, przyspieszenie odtwarzania (suwak \emph{Tempo}, do \num{50}-krotności) zmienia
+tylko tempo akumulacji czasu, a~nie semantykę kroku --- wynik symulacji jest identyczny przy każdej
+prędkości i~każdej liczbie klatek. Jest to ta sama dyscyplina rozdzielenia czasu modelu od czasu
+rzeczywistego, której wymaga metodyka symulacji zdarzeń dyskretnych~\cite{LawSim2015}.
+
+\section{Wykres ruchu pociągów i~eksport SVG}
+\label{sec:impl-wykres}
+
+Wykres ruchu (PKP PLK, niem.\ \emph{Bildfahrplan}) to klasyczny diagram czas--droga
+ruchu kolejowego~\cite{HansenPachl2014,Pachl2021}. Dane do niego rejestrowane są w~fazie 4 ticku
+wyłącznie, gdy \code{record\_trajectories} jest włączone (w~aplikacji desktopowej zawsze; w~batchu
+Monte Carlo pomijane ze względów wydajnościowych). Dla każdego pociągu w~stanie \textsc{Running}
+zapisywana jest para $(\code{frame},\ \text{dystans skumulowany wzdłuż trasy})$. Trajektorie
+przechowywane są w~\code{BTreeMap} indeksowanej \code{TrainId}, co --- analogicznie do
+\cref{tw:btreemap} --- czyni eksport SVG bajtowo powtarzalnym.
+
+Funkcja \code{corridors} grupuje pociągi w~\emph{korytarze} (relacje) po parze (stacja startowa,
+ciąg szlaków): pociągi o~identycznej trasie trafiają na jeden diagram. Dla korytarza wyznacza się
+łańcuch stacji ze skumulowanym dystansem (\code{station\_chain}), a~jego końce dają etykietę typu
+„Wrocław Główny $\to$ Wałbrzych''. Rdzeniowa funkcja \code{to\_svg} renderuje samodzielny dokument:
+oś X to czas w~minutach, oś Y to dystans w~kilometrach, stacje są poziomymi liniami, a~każdy pociąg
+--- polilinią. Te same dane rysuje moduł \code{graph} aplikacji za pomocą prymitywów \code{egui},
+dzięki czemu obraz na ekranie i~plik eksportu są spójne (współdzielona derywacja korytarzy
+w~\code{dds-core}). Nachylenie polilinii odpowiada prędkości, a~\emph{odcinek poziomy} ---
+postojowi lub opóźnieniu.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/train-graph-walb.png}
+  \caption[Wykres ruchu Wrocław $\to$ Wałbrzych]{Wykres ruchu pociągów dla relacji Wrocław Główny
+  $\to$ Wałbrzych (ziarno \num{7}). Oś X --- czas [min], oś Y --- dystans [km]; poziome linie to
+  stacje, ukośne polilinie to pociągi. Na linii czerwonego pociągu widoczny jest \emph{schodek}
+  (odcinek poziomy) w~okolicy Świdnicy --- graficzny ślad nałożonego opóźnienia, podczas którego
+  pociąg stoi, a~czas płynie. Diagram wyeksportowano przez \code{dds-cli graph-svg} i~przez okno
+  „Wykres ruchu'' aplikacji.}
+  \label{fig:train-graph}
+\end{figure}
+
+\Cref{fig:train-graph} pokazuje przykładowy wykres dla relacji do Wałbrzycha przy ziarnie~\num{7}.
+Charakterystyczny schodek na trajektorii czerwonego pociągu w~pobliżu Świdnicy jest bezpośrednim,
+wizualnym potwierdzeniem mechanizmu oczekiwania z~\cref{sec:impl-tick}: w~klatkach, w~których
+$\code{current\_delay}>0$, dystans skumulowany nie rośnie, więc polilinia biegnie poziomo. Eksport
+do pliku SVG dostępny jest zarówno z~poziomu interfejsu graficznego (przycisk „Eksportuj SVG''
+otwierający systemowe okno zapisu), jak i~z~wiersza poleceń komendą \code{graph-svg}.
+
+\section{Wiersz poleceń i~Monte Carlo}
+\label{sec:impl-cli}
+
+Warstwa \code{dds-cli} udostępnia pięć komend zdefiniowanych deklaratywnie za pomocą biblioteki
+\code{clap}: \code{validate} (walidacja scenariusza), \code{info} (podsumowanie), \code{run}
+(pojedynczy przebieg z~opcjonalnym eksportem CSV per pociąg), \code{graph-svg} (eksport wykresu
+ruchu) oraz \code{monte-carlo} (masowy przebieg równoległy). Komenda \code{run} wypisuje liczbę
+pociągów ukończonych i~odwołanych, średnie opóźnienie istotne, percentyle $P50/P90/P95/P99$ oraz
+zliczenie zdarzeń wg kodu typu --- te same wielkości, które prezentuje panel boczny aplikacji,
+co potwierdza, że rdzeń napędza identyczny model w~obu warstwach.
+
+\begin{table}[t]
+  \centering
+  \caption{Komendy interfejsu wiersza poleceń \code{dds-cli}.}
+  \label{tab:cli}
+  \begin{tabular}{@{}lll@{}}
+  \toprule
+  Komenda & Funkcja & Główne opcje \\
+  \midrule
+  \code{validate}    & walidacja pliku scenariusza      & --- \\
+  \code{info}        & podsumowanie sieci i~typów       & --- \\
+  \code{run}         & pojedyncza symulacja             & \code{--seed}, \code{--frames}, \code{--csv} \\
+  \code{graph-svg}   & eksport wykresu ruchu (SVG)      & \code{--corridor}, \code{--out}, \code{--seed} \\
+  \code{monte-carlo} & przebieg równoległy po ziarnach  & \code{--runs}, \code{--base-seed}, \code{--delays-csv} \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Równoległy przebieg Monte Carlo}
+
+Komenda \code{monte-carlo} wykonuje $N$ niezależnych przebiegów dla ziaren z~zakresu
+$\text{base}\,..\,\text{base}+N$. Każdy przebieg jest w~pełni niezależny: posiada własną kopię
+scenariusza, własną instancję \code{Simulation} i~własny \code{StdRng} zasiany odrębnym ziarnem.
+Niezależność ta czyni problem trywialnie zrównoleglalnym (ang.\ \emph{embarrassingly parallel}),
+co wykorzystuje biblioteka \code{rayon} przez równoległy iterator \code{par\_iter}.
+
+\begin{rust}
+let mut results: Vec<RunSummary> = (0..runs)
+    .into_par_iter()                       // rayon: praca rozdzielona między wątki
+    .map(|i| run_one(&base, base_seed + i)) // każdy seed → niezależna symulacja
+    .collect();
+results.sort_by_key(|r| r.seed);           // przywrócenie deterministycznej kolejności
+\end{rust}
+
+Kluczowy jest wiersz \code{sort\_by\_key}: \code{par\_iter} może zwrócić wyniki w~kolejności zależnej
+od szeregowania wątków, dlatego po zebraniu sortuje się je po ziarnie. Przywraca to deterministyczny
+porządek raportowania --- pojedynczy przebieg jest deterministyczny na mocy
+\cref{tw:determinizm-rng}, a~sortowanie rozszerza ten determinizm na cały batch, niezależnie od
+liczby rdzeni. Po zebraniu wszystkie istotne opóźnienia ze wszystkich przebiegów łączone są w~jedną
+\emph{pulę} (\code{pooled}), z~której --- po posortowaniu --- wyznacza się empiryczny rozkład
+i~percentyle wzorem~\eqref{eq:percentyl}. Równolegle gromadzony jest rozkład próbkowy średniego
+opóźnienia na przebieg (średnia, odchylenie standardowe, minimum, maksimum). Taka organizacja
+wyjścia --- pula opóźnień plus rozkład średnich --- jest zgodna z~metodyką analizy wyjścia symulacji
+stochastycznej i~szacowania niepewności metodą Monte Carlo~\cite{LawSim2015,RobertCasella2004}.
+
+Dla scenariusza referencyjnego (przykład stochastyczny, \num{2000} przebiegów, \code{base-seed}~$=0$)
+komenda raportuje pulę $n=\num{4505}$ opóźnień o~średniej \num{52,2} min oraz percentylach
+$P50=\num{31}$, $P90=\num{122}$, $P95=\num{172}$, $P99=\num{333}$, max $=\num{500}$ min; rozkład
+próbkowy średniej na przebieg ma wartość oczekiwaną \num{47,5} min przy odchyleniu standardowym
+\num{44,6} min (od \num{0} do \num{362} min), a~odwołań notuje się średnio \num{0,01} na przebieg.
+Pełną interpretację tych wyników, wraz z~rysunkami \code{fig\_distribution.pdf},
+\code{fig\_tail.pdf} oraz \code{fig\_mc\_mean.pdf}, przedstawiono w~\cref{ch:wyniki}.
+
+\section{Podsumowanie rozdziału}
+\label{sec:impl-podsumowanie}
+
+W~niniejszym rozdziale prześledzono drogę od modelu formalnego do działającego kodu. Pętla
+\code{tick()} realizuje cztery fazy w~ustalonej kolejności, a~stała kolejność typów opóźnień wraz
+z~pojedynczym, seedowalnym generatorem zapewnia determinizm konsumpcji RNG
+(\cref{tw:determinizm-rng}) i~--- przez konsekwentne użycie \code{BTreeMap} --- determinizm wyjścia
+bajtowego (\cref{tw:btreemap}). Wielkości opóźnień próbkowane są z~dopasowanych rozkładów ciężkoogonowych,
+a~kaspada propagacji podąża za pojedynczą próbką pojazdu dotkniętego. Warstwa graficzna w~paradygmacie
+immediate mode odtwarza interfejs co klatkę, oddzielając czas symulacji od czasu renderu przez zegar
+o~stałym kroku i~interpolację \code{pos\_prev}$\to$\code{pos}, a~rekurencyjny edytor formuł z~podglądem
+na żywo udostępnia data-driven model do bezpośredniej kalibracji. Wiersz poleceń, z~równoległym
+Monte Carlo opartym na \code{rayon} i~przywróceniem deterministycznej kolejności przez sortowanie,
+domyka łańcuch od scenariusza do empirycznego rozkładu ryzyka ogonowego. Weryfikację poprawności
+tych mechanizmów --- testy jednostkowe, zgodność z~przykładem deterministycznym oraz dyskusję
+rozbieżności wobec oryginału --- przedstawiono w~\cref{ch:weryfikacja}, a~ilościowe wyniki
+w~\cref{ch:wyniki}.

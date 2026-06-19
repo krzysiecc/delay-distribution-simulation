@@ -1,0 +1,228 @@
+\chapter{Podsumowanie}\label{ch:podsumowanie}
+
+Niniejszy rozdział zamyka pracę. Zebrano w nim rezultaty wszystkich
+wcześniejszych części, skonfrontowano je z celami postawionymi we wstępie
+(\cref{ch:wstep}), wyeksponowano główny wkład projektu oraz zwięźle wskazano
+kierunki dalszego rozwoju, których szczegółowe omówienie zawarto w
+\cref{ch:dyskusja}. Rozważania prowadzone są z lotu ptaka: tam, gdzie konieczne,
+przywoływane są konkretne wartości liczbowe i etykiety rozdziałów źródłowych,
+unika się natomiast powtarzania wyprowadzeń przedstawionych wcześniej.
+
+\section{Realizacja założonych celów}
+\label{sec:pods-cele}
+
+We wstępie (\cref{ch:wstep}) sformułowano cel nadrzędny: zbudowanie narzędzia,
+które pozwala ilościowo badać rozprzestrzenianie się (propagację) opóźnień
+pociągów w sieci kolejowej oraz charakteryzować \emph{ryzyko ogonowe} przejazdów,
+a więc rzadkie, lecz dotkliwe zaburzenia czasu jazdy. Cel ten rozłożono na pięć
+zadań szczegółowych. W \cref{tab:pods-cele} zestawiono je z rozdziałami, w
+których zostały zrealizowane, oraz z krótkim świadectwem realizacji.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Zestawienie celów szczegółowych z miejscem ich realizacji.}
+  \label{tab:pods-cele}
+  \begin{tabular}{p{0.30\linewidth} p{0.16\linewidth} p{0.42\linewidth}}
+    \toprule
+    \textbf{Cel} & \textbf{Rozdział} & \textbf{Świadectwo realizacji} \\
+    \midrule
+    Model opóźnień sterowany danymi i stochastyczny
+      & \cref{ch:model}
+      & Rozłożenie typu opóźnienia na osie wyzwalania, wielkości,
+        propagacji i reżimu; postaci zamknięte średnich rozkładów. \\
+    Deterministyczny, reprodukowalny silnik
+      & \cref{ch:implementacja}
+      & Pojedynczy \code{StdRng} z rodziny ChaCha; identyczne bit-w-bit
+        wyjścia dla trójki $(\text{seed}, \text{scenariusz}, \text{tryb})$. \\
+    Interfejs graficzny z edytorem map i wykresem ruchu
+      & \cref{ch:architektura}
+      & Aplikacja \code{egui}/\code{eframe}: edytor sieci, edytor typów
+        opóźnień, wykres ruchu pociągów w konwencji PKP PLK. \\
+    Analiza Monte Carlo z percentylami i ryzykiem ogonowym
+      & \cref{ch:wyniki}
+      & 2000 niezależnych przebiegów, rozkład empiryczny puli opóźnień,
+        miary P50/P90/P95/P99 oraz maksimum. \\
+    Weryfikacja zgodności z regułami eksploatacyjnymi
+      & \cref{ch:weryfikacja}
+      & Test jednostkowy odtwarzający deterministyczny „Przykład nr~2''
+        (AL, $\Tc=120$) z karty zależności czasowych. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Wszystkie pięć zadań uznano za zrealizowane. Punktem wyjścia był studencki
+prototyp w języku Java/JavaFX z 2023~roku, w którym losowość opierała się na
+globalnym \code{Math.random()}, a parametry zakłóceń były wplecione w kod. W
+niniejszej pracy przepisano narzędzie od podstaw na ekosystem
+Rust~\cite{KlabnikNichols2023} z biblioteką \code{egui}~\cite{egui}, przenosząc
+logikę z kodu do \emph{danych}. Ta zmiana paradygmatu, z modelu
+\emph{zaszytego w kodzie} na model \emph{sterowany danymi}, jest osią całej
+pracy i warunkiem koniecznym, by narzędzie mogło pełnić funkcję analityczną w
+duchu metodyki symulacji stochastycznej~\cite{LawSim2015}.
+
+\section{Główny wkład pracy}
+\label{sec:pods-wklad}
+
+Wkład pracy można ująć w czterech filarach, które wzajemnie się uzupełniają i
+razem składają się na spójne narzędzie analityczne.
+
+\paragraph{Sterowany danymi model stochastyczny z ekspozycją i reżimami.}
+Najważniejszym wkładem koncepcyjnym jest dekompozycja typu opóźnienia na cztery
+ortogonalne osie: \emph{wyzwalanie} (kiedy i jak często; \code{TriggerSpec}),
+\emph{wielkość} (ile; \code{DelayFormula} i \code{ImpactSpec}), \emph{propagację}
+(jak kaskaduje na sąsiednie pociągi; \code{PropagationSpec}) oraz opcjonalny
+\emph{reżim} korelujący epizody w czasie (\code{RegimeSpec}). Każda z tych osi
+jest danymi w pliku scenariusza, nie fragmentem kodu. Dwa rozwiązania mają tu
+znaczenie jakościowe. Po pierwsze, wyzwalanie wedle \emph{ekspozycji} —
+hazard $p = 1 - e^{-\lambda}$ na pociągo-minutę bądź $p = 1 - e^{-\lambda \cdot
+\ell}$ na pociągo-kilometro-minutę — sprawia, że zapadalność zakłóceń skaluje
+się z rozmiarem sieci, a nie pozostaje stałą globalną, jak w oryginale. Jest to
+zgodne z probabilistycznym ujęciem procesów hazardu~\cite{Ross2014} oraz z
+literaturą modelowania zaburzeń ruchu~\cite{Yuan2006,Higgins1998}. Po drugie,
+reżim zakłóceń jako proces on/off naprawia nierealistyczne założenie
+niezależności zdarzeń: zaburzenia takie jak pogoda klastrują się sieciowo i
+trwają w czasie, co odpowiada modelom propagacji wtórnej
+opóźnień~\cite{MeesterMuns2007,BukerSeybold2012}. Wielkości próbkowane z
+rozkładów ciężkoogonowych (lognormalnego, gamma, wykładniczego) czynią opóźnienie
+zmienną losową, a tym samym otwierają drogę do analizy rozkładowej, której
+podstawy empiryczne opisano w literaturze~\cite{BriggsBeck2007,Yuan2006,
+JohnsonKotz1994}.
+
+\paragraph{Deterministyczny i reprodukowalny silnik.}
+Pomimo stochastycznej natury modelu sam silnik jest w pełni deterministyczny.
+Wszystkie losowania przechodzą przez jeden generator \code{StdRng} (strumieniowy,
+z rodziny ChaCha~\cite{Bernstein2008chacha,LEcuyer2012rng}), seedowany jawnie, a
+typy opóźnień przetwarzane są w stałej kolejności, co gwarantuje deterministyczną
+konsumpcję strumienia liczb pseudolosowych. Wyniki gromadzone są w strukturach
+\code{BTreeMap} o ustalonej kolejności iteracji, dzięki czemu wyjścia (pliki CSV,
+surowe próbki) są bajt-identyczne dla zadanej trójki $(\text{seed},
+\text{scenariusz}, \text{tryb})$. Reprodukowalność nie jest tu detalem
+inżynierskim, lecz wymogiem narzędzia analitycznego~\cite{LawSim2015}: bez niej
+niemożliwe byłoby porównywanie wariantów scenariusza ani audyt
+wyników. Ten sam rdzeń \code{dds-core} napędza pojedynczą symulację w interfejsie
+graficznym oraz masowe przebiegi Monte Carlo w narzędziu wiersza poleceń, co
+eliminuje rozbieżności między trybem interaktywnym a wsadowym.
+
+\paragraph{Interfejs graficzny z edytorem map i wykresem ruchu.}
+Aplikacja desktopowa zbudowana na \code{egui}/\code{eframe}~\cite{egui} udostępnia
+edytor sieci kolejowej (stacje, szlaki, trasy, pociągi), edytor typów opóźnień
+oraz wykresy rozkładu. Centralnym elementem jest \emph{wykres ruchu pociągów} w
+klasycznej konwencji czas–droga (Bildfahrplan), stosowanej w eksploatacji
+kolei~\cite{HansenPachl2014,Pachl2021}: oś czasu wobec skumulowanego dystansu,
+stacje jako linie poziome, każdy pociąg jako polilinia, której nachylenie
+odpowiada prędkości, a odcinek poziomy — postojowi lub opóźnieniu. Reprezentację
+sieci oparto na strukturze \code{slotmap} ze stabilnymi, generacyjnymi
+identyfikatorami, które przeżywają usuwanie elementów w edytorze. Diagram
+eksportowany jest do formatu SVG, co czyni go gotowym materiałem ilustracyjnym
+(zob. \cref{ch:wyniki}).
+
+\paragraph{Analiza Monte Carlo z percentylami i ryzykiem ogonowym.}
+Narzędzie wiersza poleceń uruchamia $N$ niezależnych przebiegów po kolejnych
+seedach, równolegle przy użyciu biblioteki \code{rayon}, każdy z własnym
+generatorem. Pula istotnych opóźnień ze wszystkich przebiegów tworzy rozkład
+empiryczny, z którego wyznaczane są percentyle przez interpolację liniową na
+posortowanej próbce, a obok niego budowany jest rozkład próbkowy średniego
+opóźnienia na przebieg. Taka organizacja jest zgodna z metodyką analizy wyjścia
+symulacji stochastycznej~\cite{LawSim2015,RobertCasella2004}. Zgodnie z
+klasyfikacją UTK opóźnienia mniejsze niż $5$~min są logowane, lecz wyłączone z
+agregatów~\cite{UTK2023}, co utrzymuje porównywalność miar z praktyką
+sprawozdawczą.
+
+\section{Kluczowe wyniki liczbowe}
+\label{sec:pods-wyniki}
+
+Szczegółowe wyniki przedstawiono w \cref{ch:wyniki}; tu przytoczono jedynie te,
+które najlepiej ilustrują wymowę analizy rozkładowej. Dla scenariusza
+referencyjnego \emph{Dolny Śląsk} (wariant stochastyczny) wykonano $2000$
+przebiegów Monte Carlo przy $\text{base\_seed}=0$. Pula istotnych opóźnień
+liczyła $n=4505$ obserwacji; jej charakterystykę zebrano w
+\cref{tab:pods-wyniki}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Wybrane miary puli istotnych opóźnień (2000 przebiegów MC,
+    wariant stochastyczny, $\text{base\_seed}=0$).}
+  \label{tab:pods-wyniki}
+  \begin{tabular}{l r}
+    \toprule
+    \textbf{Miara} & \textbf{Wartość [min]} \\
+    \midrule
+    Liczność próby $n$            & 4505 \\
+    Średnia                       & 52,2 \\
+    Mediana (P50)                 & 31 \\
+    P90                           & 122 \\
+    P95                           & 172 \\
+    P99                           & 333 \\
+    Maksimum                      & 500 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Najwymowniejszą obserwacją jest rozziew między miarami centralnymi a ogonem
+rozkładu. Mediana wynosi $31$~min, lecz percentyl P99 sięga $333$~min, a
+maksimum $500$~min, czyli progu anulowania pociągu. Rozkład próbkowy średniego
+opóźnienia na przebieg ma wartość oczekiwaną $47,5$~min przy odchyleniu
+standardowym $44,6$~min (zakres od $0$ do $362$~min), co świadczy o znacznej
+zmienności wynikającej z rzadkich, lecz silnych epizodów. Anulowania zdarzają się
+przeciętnie $0,01$ razy na przebieg. Dla kontrastu, pojedynczy „spokojny''
+przebieg (seed~$7$) kończy się ukończeniem wszystkich sześciu pociągów i
+łagodnym ogonem (P95~$=35$~min), co unaocznia, jak dalece pojedyncza realizacja
+może wprowadzać w błąd, gdy badaną wielkością jest ryzyko, a nie wartość typowa.
+
+\section{Wnioski o znaczeniu analizy rozkładowej}
+\label{sec:pods-wnioski}
+
+Z powyższych liczb płynie zasadniczy wniosek pracy: w analizie opóźnień
+kolejowych \emph{wartość średnia jest niewystarczająca}. Rozkład opóźnień jest
+prawostronnie skośny i ciężkoogonowy, co dokumentuje funkcja przeżycia w skali
+logarytmicznej (\cref{ch:wyniki}) oraz histogram z dystrybuantą empiryczną i
+markerami P95/P99. Średnia $52,2$~min jest niemal dwukrotnie wyższa od mediany
+$31$~min właśnie dlatego, że nieliczne, lecz bardzo duże opóźnienia zawyżają
+moment pierwszy — zjawisko znane z literatury modelowania opóźnień, gdzie
+proponuje się rozkłady ciężkoogonowe i $q$-wykładnicze~\cite{BriggsBeck2007,
+Yuan2006}. Konsekwencja praktyczna jest następująca: planowanie buforów czasowych
+i ocena niezawodności rozkładu jazdy powinny opierać się na wysokich percentylach
+(P95, P99), a nie na wartości oczekiwanej, gdyż to ogon rozkładu decyduje o
+ryzyku eksploatacyjnym i o kosztach dla podróżnych. Jest to spójne z nurtem
+badań nad propagacją opóźnień wtórnych oraz stabilnością rozkładów
+jazdy~\cite{YuanHansen2007,Goverde2010,MeesterMuns2007}. Symulator DDS, dostarczając
+pełny rozkład empiryczny zamiast pojedynczego wskaźnika, czyni to rozumowanie
+operacyjnym: użytkownik odczytuje ryzyko ogonowe wprost z miar P95/P99 oraz z
+wykresu ruchu, na którym schodki poziome obrazują kumulację opóźnień wzdłuż
+korytarza.
+
+Warto podkreślić, że to mechanizm sterowany danymi czyni powyższe wnioski
+wiarygodnymi. Skalowanie hazardu z ekspozycją oraz korelacja czasowa epizodów
+przez reżim odtwarzają strukturę zależności obserwowaną w rzeczywistych
+sieciach~\cite{BukerSeybold2012}, a deterministyczny generator gwarantuje, że
+zaobserwowany ogon jest własnością modelu, nie artefaktem niekontrolowanej
+losowości.
+
+\section{Spojrzenie w przyszłość}
+\label{sec:pods-przyszlosc}
+
+Pełną dyskusję ograniczeń i kierunków rozwoju zawarto w \cref{ch:dyskusja}; tutaj
+zarysowano je skrótowo. Najistotniejszym otwartym wątkiem pozostaje tryb
+\code{ParityJava}, zakładający parytet bit-w-bit z oryginalnym silnikiem Javy:
+ponieważ kod referencyjny usunięto z repozytorium, tryb ten pozostaje kierunkiem
+projektowym (replay strumienia RNG), a nie zrealizowaną funkcją. Z tym wiąże się
+udokumentowana rozbieżność dotycząca propagacji — w oryginale ułamki liczono z
+własnego $\Tc$ każdego pociągu, podczas gdy model sterowany danymi podąża za
+ułamkiem wielkości pojazdu pierwotnie dotkniętego. Naturalnym rozszerzeniem jest
+kalibracja parametrów zakłóceń na danych rzeczywistych — w oparciu o kanały GTFS
+oraz GTFS~Realtime~\cite{GTFS,GTFSRealtime} i metody odwrotnej
+inżynierii parametrów~\cite{Cui2016calibration,Medeossi2011} — a także
+wzbogacenie modelu propagacji o ścisłą kolejność geograficzną pociągów na szlaku
+(obecnie \code{on\_track} odzwierciedla kolejność rejestracji) oraz o predykcję
+czasów jazdy i postoju w czasie rzeczywistym~\cite{KecmanGoverde2015,
+CormanKecman2018}. Obiecującym kierunkiem teoretycznym jest powiązanie modelu z
+algebrą max-plus, dającą ramy do analizy stabilności rozkładu
+jazdy~\cite{Goverde2007maxplus,Heidergott2006maxplus}, oraz konfrontacja z
+istniejącymi pakietami symulacji
+kolejowej~\cite{NashHuerlimann2004,Bendfeldt2000railsys,SchieweLinTim2023}.
+
+Niezależnie od tych rozszerzeń, postawiony cel uznano za osiągnięty: powstało
+deterministyczne, reprodukowalne i sterowane danymi narzędzie, które przekształca
+pojedynczą obserwację opóźnienia w pełny rozkład empiryczny i czyni ryzyko
+ogonowe przejazdów wielkością mierzalną, zgodnie z najlepszymi praktykami
+metodyki symulacji stochastycznej~\cite{LawSim2015,RobertCasella2004}.

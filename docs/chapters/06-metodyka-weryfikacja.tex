@@ -1,0 +1,614 @@
+\chapter{Metodyka i weryfikacja}\label{ch:weryfikacja}
+
+Każde narzędzie analityczne, którego wyniki mają stanowić podstawę wnioskowania
+ilościowego, musi być wyposażone w jawnie sformułowaną metodykę zapewnienia
+poprawności. W odróżnieniu od programu użytkowego, w którym pojedynczy błąd
+najczęściej objawia się natychmiast widoczną awarią, symulator stochastyczny może
+produkować wyniki \emph{wiarygodnie wyglądające, lecz fałszywe}: rozkład opóźnień o
+realistycznym kształcie, percentyle mieszczące się w spodziewanych granicach, a mimo
+to obarczone systematycznym błędem wynikającym z niewłaściwej kolejności konsumpcji
+liczb losowych, błędnego zaokrąglenia bądź subtelnego odstępstwa od specyfikacji
+modelu. Z tego powodu metodyka weryfikacji symulatora ruchu kolejowego nie może
+ograniczać się do sprawdzenia, czy program „się uruchamia”; musi obejmować
+\emph{determinizm}, \emph{reprodukowalność}, \emph{zgodność z postacią zamkniętą}
+znanych charakterystyk oraz \emph{niezmienniki} domeny problemowej, które wynik
+poprawnej symulacji spełnia z definicji.
+
+Niniejszy rozdział przedstawia metodykę weryfikacji zaimplementowaną w projekcie DDS.
+Punktem wyjścia jest rozróżnienie wprowadzone w klasycznej literaturze metodologicznej
+\cite{LawSim2015} między \emph{weryfikacją} (ang. \emph{verification}) — sprawdzeniem,
+czy program wiernie realizuje zamierzony model konceptualny — a \emph{walidacją} (ang.
+\emph{validation}) — oceną, czy sam model konceptualny adekwatnie odwzorowuje
+rzeczywistość. W niniejszej pracy nacisk położono na weryfikację, ponieważ to ona jest
+poddawalna automatyzacji w postaci pakietu testów; walidacja modelu wobec danych
+rzeczywistych (np. zbiorów GTFS, \cite{GTFS,GTFSRealtime}) pozostaje przedmiotem
+dalszych prac i została omówiona w \cref{ch:dyskusja}. Rozdział zamyka uczciwe
+omówienie znanej rozbieżności między dokumentacją (README) a oryginalnym kodem Javy w
+zakresie reguły propagacji kaskadowej — rozbieżności, której świadomość jest warunkiem
+poprawnej interpretacji wyników z \cref{ch:wyniki}.
+
+\section{Determinizm i reprodukowalność}
+\label{sec:determinizm}
+
+\subsection{Reprodukowalność jako wymóg narzędzia analitycznego}
+
+Reprodukowalność oznacza, że dwukrotne uruchomienie symulacji z identycznym zestawem
+danych wejściowych daje identyczny wynik — i to nie „statystycznie zbliżony”, lecz
+\emph{bit w bit identyczny}. Wymóg ten, choć w symulacji stochastycznej może wydawać
+się paradoksalny, jest w istocie fundamentem rzetelnej analizy wyjścia. Law
+\cite{LawSim2015} wskazuje, że bez kontroli nad strumieniem liczb losowych niemożliwe
+jest stosowanie technik redukcji wariancji, porównywanie wariantów scenariusza „przy
+tych samych zakłóceniach” ani odtworzenie pojedynczego, interesującego przebiegu w celu
+jego szczegółowej diagnozy. L'Ecuyer \cite{LEcuyer2012rng} podkreśla ponadto, że
+reprodukowalność jest warunkiem koniecznym \emph{debugowalności} oprogramowania
+stochastycznego: błąd, którego nie da się odtworzyć, jest praktycznie niemożliwy do
+usunięcia.
+
+\begin{definicja}[Reprodukowalność symulacji]
+Symulację nazywamy \emph{reprodukowalną}, jeżeli istnieje skończony zbiór danych
+wejściowych $\mathcal{I}$ (scenariusz, ziarno generatora, tryb silnika) taki, że dla
+dowolnych dwóch przebiegów zainicjowanych tym samym $\mathcal{I}$ ciąg wszystkich
+zdarzeń, stanów końcowych pociągów oraz zagregowanych statystyk jest identyczny.
+\end{definicja}
+
+W DDS spełnienie tej definicji opiera się na trzech filarach: pojedynczym, jawnie
+seedowanym generatorze liczb pseudolosowych; deterministycznej kolejności konsumpcji
+losowości w pętli silnika; oraz deterministycznym uporządkowaniu wszystkich struktur
+gromadzących wyniki.
+
+\subsection{Pojedynczy seedowany generator}
+
+Cała losowość symulacji pochodzi z jednego egzemplarza generatora \code{StdRng} z
+biblioteki \code{rand} (wersja 0.8), seedowanego wywołaniem
+\code{StdRng::seed\_from\_u64(seed)}. W użytej wersji \code{StdRng} jest aliasem na
+generator strumieniowy z rodziny ChaCha \cite{Bernstein2008chacha} — kryptograficznie
+silny generator o bardzo długim okresie i znakomitych własnościach statystycznych,
+zalecany jako domyślny wybór dla symulacji wymagających powtarzalności
+\cite{LEcuyer2012rng}. Kluczową decyzją projektową było całkowite wyrugowanie ze
+ścieżki symulacyjnej generatorów niedeterministycznych: w kodzie rdzenia nie występuje
+ani \code{thread\_rng}, ani — jak w oryginalnym prototypie Javy — \code{Math.random()}.
+
+\begin{uwaga}
+Eliminacja \code{Math.random()} z prototypu Javy była nie tylko zmianą techniczną, lecz
+\emph{warunkiem koniecznym} reprodukowalności. \code{Math.random()} w maszynie
+wirtualnej Javy korzysta ze współdzielonego, leniwie inicjowanego generatora, którego
+stanu nie da się ani zaseedować z poziomu kodu wywołującego, ani odtworzyć. Każdy
+przebieg prototypu był więc w istocie nieodtwarzalny, co uniemożliwiało zarówno
+testowanie regresyjne, jak i analizę Monte Carlo opartą na powtarzalnych seedach.
+\end{uwaga}
+
+\begin{twierdzenie}[Determinizm symulacji DDS]
+\label{thm:determinizm}
+Niech $\mathcal{I} = (\textsc{scn}, s, \textsc{DataDriven})$ oznacza scenariusz, ziarno
+$s \in \mathbb{N}$ oraz tryb silnika. Jeżeli wszystkie losowania w trakcie przebiegu
+realizowane są przez jeden generator zaseedowany $s$, a kolejność tych losowań jest
+funkcją wyłącznie deterministycznego stanu symulacji, to wynik przebiegu jest
+jednoznacznie wyznaczony przez $\mathcal{I}$.
+\end{twierdzenie}
+
+\begin{proof}[Szkic uzasadnienia]
+Generator ChaCha jest funkcją deterministyczną: ciąg $(u_1, u_2, \dots)$ produkowanych
+liczb jest jednoznacznie wyznaczony przez stan początkowy, a ten — przez ziarno $s$.
+Pętla \code{tick()} przetwarza pociągi i typy opóźnień w stałej, deterministycznej
+kolejności (por.\ \cref{sec:kolejnosc-rng}), zatem $i$-te w skali całego przebiegu
+zapytanie o liczbę losową zawsze trafia na tę samą liczbę $u_i$. Ponieważ pozostałe
+przejścia stanu (ruch, anulowanie, akumulacja opóźnień) są czysto deterministycznymi
+funkcjami stanu i wartości $u_i$, przez indukcję po numerze ticku cały ciąg stanów jest
+wyznaczony jednoznacznie. \qed
+\end{proof}
+
+\subsection{Deterministyczna kolejność konsumpcji losowości}
+\label{sec:kolejnosc-rng}
+
+\Cref{thm:determinizm} obowiązuje tylko wtedy, gdy \emph{kolejność} pobierania liczb
+losowych jest niezależna od czynników niedeterministycznych. W systemach
+współbieżnych największym zagrożeniem dla tej własności jest iteracja po
+kontenerach o niegwarantowanej kolejności (np.\ \code{HashMap}, którego kolejność
+iteracji w Ruście jest celowo randomizowana między uruchomieniami programu). Gdyby
+silnik pobierał liczby losowe podczas iteracji po takim kontenerze, kolejność
+konsumpcji RNG zmieniałaby się między uruchomieniami, łamiąc reprodukowalność mimo
+stałego ziarna.
+
+W DDS problem ten rozwiązano dwojako. Po pierwsze, pociągi przechowywane są w
+\code{SlotMap}, którego iteracja przebiega w stabilnej kolejności kluczy. Po drugie,
+typy opóźnień przetwarzane są w pętli po wektorze \code{delay\_types} — w kolejności ich
+deklaracji w scenariuszu — a wybór „uprawnionego” pociągu trafionego przez zdarzenie
+globalne dokonywany jest z deterministycznie zbudowanej listy kandydatów. Wewnątrz
+pojedynczego ticku obowiązuje stała sekwencja faz (spawn, ruch, opóźnienia,
+trajektorie), opisana w \cref{ch:implementacja}.
+
+\subsection{Deterministyczne uporządkowanie wyników}
+
+Trzecim filarem jest gromadzenie wyników w strukturach o deterministycznej kolejności
+iteracji. Statystyki, surowe próbki opóźnień oraz mapy wynikowe przechowywane są w
+\code{BTreeMap} — drzewie uporządkowanym po kluczu — zamiast w \code{HashMap}.
+Konsekwencja jest praktyczna i mierzalna: eksport do pliku CSV bądź zrzut surowych
+próbek daje wynik \emph{bajt-identyczny} między uruchomieniami. To z kolei umożliwia
+najprostszą i najsilniejszą formę testu regresyjnego — porównanie sum kontrolnych
+plików wyjściowych — oraz wersjonowanie wyników w systemie kontroli wersji bez
+fałszywych różnic wynikających z permutacji kolejności.
+
+\begin{uwaga}
+Wybór \code{BTreeMap} zamiast \code{HashMap} ilustruje zasadę, że reprodukowalność jest
+własnością \emph{przekrojową} (ang.\ \emph{cross-cutting}): nie da się jej zapewnić w
+jednym module, jeśli inny moduł — choćby tylko warstwa raportowania — wprowadza
+niedeterminizm. Dlatego w DDS deterministyczne uporządkowanie obowiązuje od rdzenia aż
+po eksport, jako jednolita dyscyplina, a nie lokalna optymalizacja.
+\end{uwaga}
+
+Reprodukowalność tak rozumiana otwiera drogę do automatycznych testów determinizmu
+opisanych w \cref{sec:testy}, w których ten sam scenariusz uruchamiany z tym samym
+ziarnem musi dawać identyczny ciąg zdarzeń i identyczne statystyki.
+
+\section{Strategia testów}
+\label{sec:testy}
+
+Pakiet testów DDS liczy około dwudziestu dwóch testów jednostkowych i integracyjnych,
+rozmieszczonych w modułach \code{\#[cfg(test)]} obok kodu, który weryfikują —
+zgodnie z idiomatyczną praktyką ekosystemu Rust \cite{KlabnikNichols2023}, w której
+testy jednostkowe współdzielą plik z testowanym modułem i mają dostęp do jego elementów
+prywatnych. Cały pakiet przechodzi bez ostrzeżeń narzędzi \code{cargo clippy} i
+\code{cargo fmt --check}, co oznacza, że kod jest wolny od wykrywalnych statycznie
+antywzorców i zgodny z kanoniczną konwencją formatowania. Testy podzielić można na
+sześć kategorii metodycznych, omówionych poniżej.
+
+\subsection{Testy jednostkowe formuł i zaokrągleń}
+
+Najniższy poziom weryfikacji dotyczy czystych, deterministycznych funkcji modelu
+opóźnień: ewaluacji formuły wielkości \code{DelayFormula}, doboru etapu propagacji oraz
+trybów zaokrąglania. Funkcje te nie korzystają z generatora losowego, więc poddają się
+testowaniu wartościami oczekiwanymi obliczonymi ręcznie. Przykładem jest test
+\code{wcz\_doubles\_on\_single\_track}, sprawdzający regułę podwojenia wielkości
+zakłócenia na linii jednotorowej:
+\[
+  \text{Scale}\big(2,\; \text{DoubleIfSingleTrack}(\text{FracOfTc}(1))\big)(\Tc, \mathit{dbl})
+  =
+  \begin{cases}
+    2\,\Tc, & \mathit{dbl} = \text{prawda},\\[2pt]
+    4\,\Tc, & \mathit{dbl} = \text{fałsz}.
+  \end{cases}
+\]
+Dla $\Tc = 100$ test żąda wartości $200$ na szlaku dwutorowym i $400$ na jednotorowym, co
+odpowiada regule, że wypadek z udziałem człowieka lub zwierzęcia (\WYP) blokuje na
+jednotorówce ruch w obu kierunkach. Analogicznie test \code{zwa\_int\_div\_rounding}
+weryfikuje zaokrąglanie przez dzielenie całkowite (podłogę): $\floor{100/6} = 16$, a test
+\code{stage\_selection\_matches\_until\_bounds} potwierdza, że dobór etapu propagacji
+realizuje regułę „pierwszy etap, dla którego $i \le \mathit{until}_j$”, w szczególności
+zwracając \emph{brak} etapu dla indeksu przekraczającego ostatnią granicę.
+
+\subsection{Testy determinizmu (golden-run)}
+
+Druga kategoria operacjonalizuje \cref{thm:determinizm}: ten sam scenariusz uruchomiony
+dwukrotnie z tym samym ziarnem musi dać identyczny wynik. Test
+\code{run\_is\_deterministic\_for\_same\_seed} buduje mały scenariusz (cztery pociągi na
+jednym 60-kilometrowym szlaku, $\Tc = 60$ min, zakłócenie typu \code{AL} wyzwalane co
+tick przez próg \Bernoulli{} z prawdopodobieństwem~$1$) i porównuje dwa niezależne
+przebiegi z ziarnem~$99$:
+
+\begin{rust}
+let mut a = Simulation::new(tiny_scenario(99));
+let mut b = Simulation::new(tiny_scenario(99));
+a.run();
+b.run();
+assert_eq!(a.frame, b.frame);
+assert_eq!(a.stats.events.len(), b.stats.events.len());
+assert_eq!(a.stats.finished(), b.stats.finished());
+assert_eq!(a.stats.mean_significant_delay(),
+           b.stats.mean_significant_delay());
+\end{rust}
+
+Sprawdzane są jednocześnie liczba klatek do zakończenia, liczność dziennika zdarzeń,
+liczba ukończonych pociągów oraz średnie opóźnienie istotne. Komplementarny test
+\code{different\_seeds\_can\_diverge} potwierdza, że \emph{różne} ziarna ($1$ i $2$) mogą
+prowadzić do różnych przebiegów — co dowodzi, iż ziarno rzeczywiście steruje losowością,
+a determinizm nie jest artefaktem zdegenerowanego scenariusza, w którym wynik jest stały
+niezależnie od RNG.
+
+Szczególnie mocny jest test \code{stochastic\_run\_is\_deterministic}, działający na
+scenariuszu z \emph{próbkowanym} rozkładem (\Lognormal{} dla wielkości, reżim pogodowy o
+wykładniczym czasie trwania). Test ten porównuje nie tylko liczność zdarzeń, lecz
+\emph{cały wektor istotnych opóźnień}:
+
+\begin{rust}
+assert_eq!(a.stats.significant_delays(), b.stats.significant_delays(),
+           "same seed must reproduce the sampled delays exactly");
+\end{rust}
+
+Równość pełnych wektorów próbek — a nie jedynie ich statystyk zagregowanych — jest
+najsilniejszą praktyczną realizacją reprodukowalności bit w bit: dowodzi, że dwa
+przebiegi skonsumowały dokładnie ten sam strumień ChaCha w dokładnie tej samej
+kolejności.
+
+\subsection{Zgodność empiryczna z postacią zamkniętą}
+\label{sec:mc-means}
+
+Trzecia kategoria odpowiada na pytanie inne niż determinizm: czy \emph{próbkowane}
+rozkłady są zaimplementowane poprawnie, tj.\ czy ich empiryczna średnia zbiega do
+średniej teoretycznej. Jest to klasyczny test Monte Carlo oparty na mocnym prawie
+wielkich liczb \cite{Ross2014,RobertCasella2004}: dla próby $X_1, \dots, X_n$ z rozkładu
+o wartości oczekiwanej $\mu$ średnia próbkowa $\bar{X}_n \to \mu$ prawie na pewno, gdy
+$n \to \infty$. Test \code{means\_match\_closed\_form} z modułu \code{dist.rs} generuje
+$n = 200\,000$ próbek z każdego z pięciu rozkładów i porównuje średnią empiryczną z
+postacią zamkniętą, dopuszczając błąd względny do $5\%$:
+\[
+  \frac{\lvert \bar{X}_n - \mu \rvert}{\mu} < 0{,}05.
+\]
+\Cref{tab:closed-form} zestawia testowane rozkłady wraz z ich postaciami zamkniętymi
+średniej (zob.\ \cite{JohnsonKotz1994} dla wyprowadzeń). Warto podkreślić, że test ten
+weryfikuje nie tylko biblioteczne procedury próbkowania, lecz przede wszystkim
+\emph{poprawność własnych formuł średniej} zaimplementowanych w metodzie \code{mean()} —
+w tym formuł nietrywialnych, jak średnia rozkładu Weibulla wymagająca funkcji gamma.
+
+\begin{table}[ht]
+  \centering
+  \caption{Rozkłady objęte testem \code{means\_match\_closed\_form} i ich postacie
+           zamknięte średniej. Funkcja gamma $\Gamma$ obliczana jest przez
+           \code{libm::tgamma}.}
+  \label{tab:closed-form}
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Rozkład & Parametry testu & Średnia $\mu$ & Wartość \\
+    \midrule
+    \Exponential{} & $\mu = 30$         & $\mu$                       & $30{,}0$ \\
+    \Lognormal{}   & $\mu=3,\ \sigma=0{,}5$ & $e^{\mu + \sigma^2/2}$  & $\approx 22{,}76$ \\
+    \Gammadist{}   & $k=2,\ \theta=10$  & $k\theta$                   & $20{,}0$ \\
+    \Weibull{}     & $k=1{,}5,\ \lambda=20$ & $\lambda\,\Gamma(1+1/k)$ & $\approx 18{,}05$ \\
+    \Uniform{}     & $a=5,\ b=15$       & $(a+b)/2$                    & $10{,}0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{uwaga}
+Tolerancja $5\%$ przy $n = 200\,000$ jest dobrana z dużym zapasem względem błędu
+standardowego średniej próbkowej. Dla rozkładu wykładniczego o średniej $\mu = 30$ błąd
+standardowy wynosi $\sigma/\sqrt{n} = 30/\sqrt{200\,000} \approx 0{,}067$, czyli około
+$0{,}22\%$ średniej; prawdopodobieństwo przekroczenia progu $5\%$ jest astronomicznie
+małe. Tak szeroki margines czyni test odpornym na fałszywe odrzucenia (ang.\ \emph{flaky
+tests}), pozostając jednocześnie wystarczająco czułym, by wychwycić błąd
+parametryzacji rozkładu — np.\ pomylenie skali ze średnią albo użycie wariancji zamiast
+odchylenia standardowego — który przesunąłby średnią o dziesiątki procent.
+\end{uwaga}
+
+\subsection{Test referencyjny przykładu AL z README}
+
+Czwarta kategoria to test \emph{referencyjny} (ang.\ \emph{golden}) wobec ręcznie
+wyprowadzonego przykładu z dokumentacji. Test \code{al\_readme\_example} z modułu
+\code{delay.rs} koduje „Przykład nr 2” z oryginalnej karty zależności czasowych:
+zakłócenie typu \code{AL} (awaria lokomotywy) przy planowym czasie przejazdu
+$\Tc = 120$~min. Wielkość zakłócenia pojazdu dotkniętego dana jest formułą
+$\text{FracOfTc}(0{,}5)$ z zaokrągleniem w górę, skąd
+\[
+  \WYP_0 = \ceil{0{,}5 \cdot 120} = 60 \text{ min}.
+\]
+Propagacja kaskadowa stosuje wobec kolejnych pociągów ułamki tej samej wielkości
+bazowej $\WYP_0$. Pierwszy etap (pociągi o indeksach 1–3) używa współczynnika
+$0{,}142857 \approx 1/7$, drugi (4–6) współczynnika $0{,}071428 \approx 1/14$:
+\[
+  \WYP_{1\text{--}3} = \ceil{60 \cdot 0{,}142857} = \ceil{8{,}571} = 9 \text{ min},
+  \qquad
+  \WYP_{4\text{--}6} = \ceil{60 \cdot 0{,}071428} = \ceil{4{,}286} = 5 \text{ min}.
+\]
+Test żąda dokładnie wartości $60$, $9$ i $5$, potwierdzając, że data-driven odwzorowanie
+reguły z karty zależności czasowych daje identyczne liczby co ręczne wyprowadzenie z
+\cref{ch:model}. Jest to najważniejszy pojedynczy test \emph{walidujący wierność
+przepisania}: gdyby implementacja Rust odbiegała od oryginału w sposobie obliczania
+wielkości lub zaokrąglania, ten test natychmiast by to wykrył.
+
+\subsection{Testy własności i niezmienników}
+\label{sec:niezmienniki}
+
+Piąta kategoria sprawdza \emph{niezmienniki} domeny — własności, które wynik dowolnej
+poprawnej symulacji musi spełniać niezależnie od ziarna. W odróżnieniu od testów
+referencyjnych, sprawdzających konkretną wartość, testy niezmienników weryfikują
+\emph{relacje}, co czyni je odpornymi na zmianę parametrów i bliskimi w duchu testowaniu
+opartemu na własnościach (ang.\ \emph{property-based testing}). Wyróżniamy następujące
+niezmienniki:
+
+\begin{itemize}
+  \item \textbf{Nieujemność opóźnień i monotoniczność trajektorii.} Test
+    \code{trajectories\_are\_recorded\_and\_advance} sprawdza, że na trasie jednokierunkowej
+    skumulowany dystans jest niemalejący ($w_{i+1} \ge w_i - \varepsilon$) oraz że
+    polilinia kończy się w pobliżu pełnej długości trasy ($\ge 59$ z $60$~km). Pociąg nie
+    może więc „cofnąć się” w przestrzeni ani zniknąć przed celem.
+  \item \textbf{Zakończenie bez zakłóceń.} Test \code{trains\_eventually\_finish} usuwa
+    wszystkie typy opóźnień i weryfikuje, że wszystkie cztery pociągi osiągają cel
+    (\code{finished() == 4}, \code{cancelled() == 0}) z opóźnieniem całkowitym równym
+    zeru. Potwierdza to spójność modelu czasu: $60$~km przy $60$~km/h daje dokładnie
+    $60$~min, więc \code{frames\_of\_existence} $-\;\Tc = 0$.
+  \item \textbf{Równoważność anulowania i progu.} Pociąg jest anulowany wtedy i tylko
+    wtedy, gdy jego opóźnienie całkowite przekroczy próg \code{cancel\_delay\_threshold}.
+    Niezmiennik ten zabezpiecza spójność reguły z \cref{ch:model} i wyjaśnia obserwowane
+    w \cref{ch:wyniki} maksimum puli opóźnień równe dokładnie $500$~min — wartości progu.
+  \item \textbf{Brak duplikatów na szlaku.} Lista \code{on\_track} każdego szlaku nie
+    zawiera powtórzeń identyfikatorów pociągów; pociąg jest rejestrowany na szlaku przy
+    wjeździe i wyrejestrowywany przy zjeździe, więc nie może figurować dwukrotnie. Jest to
+    warunek poprawności indeksowania propagacji kaskadowej, która zakłada, że indeks
+    \code{idx} jednoznacznie wskazuje pozycję pociągu dotkniętego.
+\end{itemize}
+
+\subsection{Round-trip serializacji i walidacja scenariuszy}
+\label{sec:roundtrip}
+
+Szósta kategoria, ulokowana w crate'cie \code{dds-scenario}, weryfikuje warstwę
+wejścia/wyjścia: parsowanie, serializację, konwersję DTO$\to$runtime oraz walidację.
+Centralnym pojęciem jest \emph{round-trip} (podróż w obie strony) — własność, że
+sekwencja operacji odwrotnych zachowuje treść:
+
+\begin{itemize}
+  \item \code{json\_round\_trip\_is\_identity} oraz \code{toml\_round\_trip\_is\_identity}
+    sprawdzają, że \mbox{$\text{parse} \circ \text{serialize} \circ \text{parse}$} jest
+    identycznością na poziomie struktury DTO ($\code{file == back}$), zarówno dla formatu
+    JSON, jak i TOML.
+  \item \code{to\_file\_round\_trips\_through\_build} weryfikuje pełen cykl
+    runtime$\to$DTO$\to$runtime: scenariusz zbudowany funkcją \code{build()}, przekonwertowany
+    z powrotem do DTO przez \code{to\_file()} i ponownie zbudowany, zachowuje liczbę stacji,
+    szlaków i pociągów, identyczne typy opóźnień oraz — co istotne — sumaryczny planowy
+    czas przejazdu \Tc, ponieważ geometria mapy jest niezmieniona.
+\end{itemize}
+
+Komplementarnie testowana jest \emph{odporność walidacji} na dane niepoprawne. Test
+\code{isolated\_station\_is\_rejected} dodaje do scenariusza stację niepołączoną z żadnym
+szlakiem i sprawdza, że \code{build()} zwraca błąd walidacji — realizując wymóg z
+\cref{ch:model}, że sieć musi być spójna (brak wierzchołków izolowanych). Test
+\code{unknown\_track\_reference\_is\_rejected} dodaje do trasy odwołanie do
+nieistniejącego szlaku i wymaga odrzucenia. Wreszcie \code{parse\_and\_build\_toml}
+sprawdza, że poprawny scenariusz jest budowany bez błędu, a obliczony \Tc zgadza się z
+ręcznym wyliczeniem: $\ceil{300/120 \cdot 60} = \ceil{150} = 150$~min.
+
+\subsection{Zestawienie testów}
+
+\Cref{tab:testy} zestawia wszystkie omawiane testy wraz z weryfikowaną własnością.
+Pakiet liczy około dwudziestu dwóch testów; tabela wymienia te najistotniejsze
+metodycznie, pomijając drobne testy pomocnicze geometrii i wykresu ruchu.
+
+\begin{table}[ht]
+  \centering
+  \caption{Pakiet testów DDS: nazwa testu, moduł źródłowy i weryfikowana własność.}
+  \label{tab:testy}
+  \small
+  \begin{tabular}{@{}p{0.30\linewidth}p{0.16\linewidth}p{0.46\linewidth}@{}}
+    \toprule
+    Test & Moduł & Co weryfikuje \\
+    \midrule
+    \code{run\_is\_deterministic\_for\_same\_seed}
+      & \code{sim.rs}
+      & To samo ziarno $\Rightarrow$ identyczne klatki, zdarzenia, statystyki. \\
+    \code{different\_seeds\_can\_diverge}
+      & \code{sim.rs}
+      & Różne ziarna mogą dać różne przebiegi; ziarno steruje losowością. \\
+    \code{stochastic\_run\_is\_deterministic}
+      & \code{sim.rs}
+      & Identyczny \emph{wektor} próbkowanych opóźnień przy tym samym ziarnie. \\
+    \code{trajectories\_are\_recorded\_and\_advance}
+      & \code{sim.rs}
+      & Dystans niemalejący; trasa dochodzi do końca. \\
+    \code{trains\_eventually\_finish}
+      & \code{sim.rs}
+      & Bez zakłóceń wszystkie pociągi kończą z zerowym opóźnieniem. \\
+    \code{means\_match\_closed\_form}
+      & \code{dist.rs}
+      & Średnia empiryczna ($n{=}200\,000$) vs.\ postać zamknięta, tol.\ $5\%$. \\
+    \code{samples\_are\_non\_negative\_and\_deterministic}
+      & \code{dist.rs}
+      & Próbki $\ge 0$ i powtarzalne przy tym samym ziarnie. \\
+    \code{al\_readme\_example}
+      & \code{delay.rs}
+      & Przykład AL: $\Tc{=}120 \Rightarrow 60/9/5$~min. \\
+    \code{wcz\_doubles\_on\_single\_track}
+      & \code{delay.rs}
+      & Podwojenie wielkości \WYP{} na jednotorówce. \\
+    \code{zwa\_int\_div\_rounding}
+      & \code{delay.rs}
+      & Zaokrąglanie podłogą: $\floor{100/6} = 16$. \\
+    \code{stage\_selection\_matches\_until\_bounds}
+      & \code{delay.rs}
+      & Dobór etapu propagacji wg granic \code{until}. \\
+    \code{parse\_and\_build\_toml}
+      & \code{lib.rs}
+      & Parsowanie + \code{build()}; \Tc{} obliczone poprawnie. \\
+    \code{json\_round\_trip\_is\_identity}
+      & \code{lib.rs}
+      & \mbox{parse$\circ$serialize$\circ$parse} = identyczność (JSON). \\
+    \code{toml\_round\_trip\_is\_identity}
+      & \code{lib.rs}
+      & Jak wyżej dla TOML. \\
+    \code{to\_file\_round\_trips\_through\_build}
+      & \code{lib.rs}
+      & runtime$\to$DTO$\to$runtime zachowuje strukturę i \Tc. \\
+    \code{isolated\_station\_is\_rejected}
+      & \code{lib.rs}
+      & Walidacja odrzuca stację izolowaną. \\
+    \code{unknown\_track\_reference\_is\_rejected}
+      & \code{lib.rs}
+      & Walidacja odrzuca odwołanie do nieistniejącego szlaku. \\
+    \code{isolated\_detection}
+      & \code{network.rs}
+      & Detekcja wierzchołków izolowanych w grafie sieci. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Walidacja modelu i scenariuszy}
+\label{sec:walidacja-build}
+
+Walidacja w DDS realizowana jest w funkcji \code{build()} crate'a \code{dds-scenario},
+która przekształca obiekt transferu danych (DTO ze stringowymi identyfikatorami) w
+gotowy do uruchomienia scenariusz z identyfikatorami runtime. Stanowi ona jedyną bramę
+wejścia danych do rdzenia, co jest świadomą decyzją architektoniczną: po przejściu przez
+\code{build()} scenariusz jest \emph{strukturalnie poprawny z konstrukcji}, a kod silnika
+nie musi powtarzać sprawdzeń integralności. \Cref{alg:build} przedstawia sekwencję
+kontroli walidacyjnych.
+
+\begin{algorithm}[ht]
+\caption{Walidacja i budowa scenariusza w \code{build()}}
+\label{alg:build}
+\begin{algorithmic}[1]
+\Require obiekt \code{ScenarioFile} (DTO)
+\Ensure scenariusz runtime albo błąd \code{Validation}
+\For{każda stacja $s$}
+  \If{identyfikator $s$ już widziany} \State \textbf{błąd:} duplikat ID stacji \EndIf
+  \State zarejestruj stację, zmapuj ID stringowe na ID runtime
+\EndFor
+\For{każdy szlak $t$}
+  \If{ID $t$ duplikuje istniejący} \State \textbf{błąd} \EndIf
+  \If{stacja $a$ lub $b$ nieznana} \State \textbf{błąd:} wiszące odwołanie \EndIf
+  \If{$a = b$} \State \textbf{błąd:} szlak łączy stację z samą sobą \EndIf
+\EndFor
+\For{każda trasa $r$}
+  \If{trasa pusta \textbf{lub} ID duplikuje} \State \textbf{błąd} \EndIf
+  \For{każdy szlak $tid$ w trasie}
+    \If{$tid$ nieznany} \State \textbf{błąd:} wiszące odwołanie \EndIf
+  \EndFor
+\EndFor
+\For{każdy pociąg $td$}
+  \If{stacja startowa lub trasa nieznana} \State \textbf{błąd} \EndIf
+  \If{stacja startowa nie jest krańcem pierwszego szlaku trasy} \State \textbf{błąd} \EndIf
+  \State oblicz $\Tc$ z geometrii trasy i \code{back\_and\_forth}
+\EndFor
+\For{każdy typ opóźnienia}
+  \If{kod typu duplikuje} \State \textbf{błąd:} niejednoznaczny kod \EndIf
+\EndFor
+\If{istnieją stacje izolowane (incydentne do $0$ szlaków)} \State \textbf{błąd} \EndIf
+\State \Return scenariusz runtime
+\end{algorithmic}
+\end{algorithm}
+
+Kontrole te realizują wymagania integralności z \cref{ch:model}: unikalność wszystkich
+identyfikatorów, istnienie wszystkich odwołań (brak referencji wiszących), geometryczną
+sensowność szlaków (brak pętli własnych), zgodność stacji startowej pociągu z krańcem
+pierwszego szlaku jego trasy, unikalność kodów typów opóźnień (warunek jednoznacznej
+agregacji zdarzeń) oraz spójność grafu (brak wierzchołków izolowanych). Każde naruszenie
+zwraca typowany błąd \code{ScenarioError::Validation} z komunikatem diagnostycznym,
+zamiast prowadzić do nieokreślonego zachowania lub paniki w trakcie symulacji. Ta
+\emph{walidacja na wejściu} jest zgodna z zasadą „uczynić niepoprawne stany
+niereprezentowalnymi”, charakterystyczną dla idiomatycznego projektowania w Ruście
+\cite{KlabnikNichols2023}: po przejściu walidacji typy runtime gwarantują niezmienniki,
+których silnik nie musi już sprawdzać.
+
+Należy odróżnić tę walidację \emph{strukturalną} od walidacji \emph{semantycznej} modelu
+wobec rzeczywistości. \code{build()} gwarantuje, że scenariusz jest wewnętrznie spójny,
+lecz nie ocenia, czy parametry rozkładów opóźnień są realistyczne — to zadanie kalibracji
+wobec danych operacyjnych, opisywanej w literaturze jako odrębny proces
+\cite{Cui2016calibration,Medeossi2011}. W DDS kalibracja parametrów przykładu
+referencyjnego (rozdz.\ \cref{ch:wyniki}) oparta jest na wartościach zaczerpniętych z
+klasyfikacji zakłóceń i charakterystyk linii, nie zaś na automatycznym dopasowaniu do
+zbioru historycznego; pełna walidacja semantyczna wobec danych GTFS-Realtime
+\cite{GTFSRealtime} pozostaje kierunkiem dalszych prac (\cref{ch:dyskusja}).
+
+\section{Rozbieżność README a oryginał Javy w propagacji}
+\label{sec:rozbieznosc}
+
+Uczciwość metodologiczna wymaga jawnego odnotowania znanej rozbieżności między
+dokumentacją modelu (README), za którą podąża implementacja data-driven, a oryginalnym
+prototypem w Javie. Rozbieżność dotyczy \emph{reguły obliczania ułamków w propagacji
+kaskadowej} i ma znaczenie dla interpretacji wyników wtórnych opóźnień (ang.\
+\emph{knock-on delays}), będących przedmiotem obszernej literatury
+\cite{YuanHansen2007,Goverde2010,MeesterMuns2007,BukerSeybold2012,Higgins1998}.
+
+\subsection{Istota rozbieżności}
+
+Rozważmy zdarzenie zakłócające, które trafia pociąg dotknięty o indeksie \code{idx} na
+liście \code{on\_track} pewnego szlaku. Wielkość zakłócenia pojazdu dotkniętego
+oznaczmy $\WYP_0$, a jej wartość ciągłą przed zaokrągleniem — $\WYP_0^{\mathrm{raw}}$.
+Propagacja przypisuje kolejnym pociągom opóźnienia będące ułamkami pewnej wielkości
+bazowej. Pytanie brzmi: \emph{ułamkiem czego}?
+
+\begin{itemize}
+  \item \textbf{Model data-driven (README, implementacja Rust).} Wszystkie ułamki
+    propagacji liczone są od jednej, wspólnej wielkości bazowej $\WYP_0^{\mathrm{raw}}$,
+    wyznaczonej z planowego czasu przejazdu \emph{pociągu dotkniętego}. Dla pociągu
+    kolejnego o indeksie $i \ge 1$ z etapem $j$ obowiązuje
+    \[
+      \WYP_i = \text{round}\big( c_j \cdot \WYP_0^{\mathrm{raw}} \big),
+    \]
+    gdzie $c_j$ jest współczynnikiem etapu. Kaskada „podąża za” pierwotnym opóźnieniem:
+    cała sieć wtórnych opóźnień jest deterministyczną funkcją jednej próbki
+    $\WYP_0^{\mathrm{raw}}$, wylosowanej \emph{raz} na zdarzenie.
+  \item \textbf{Oryginał Javy.} W prototypie ułamki propagacji liczone były od
+    \emph{własnego} planowego czasu przejazdu \Tc{} każdego dotkniętego pociągu z osobna.
+    Pociąg kolejny otrzymywał opóźnienie proporcjonalne do swojego $T_{C,i}$, nie do \Tc{}
+    pociągu pierwotnie dotkniętego.
+\end{itemize}
+
+Jest to fragment kodu, w którym rozbieżność jest osadzona — pojedyncze losowanie
+wielkości bazowej z \Tc{} \emph{pociągu dotkniętego} (\code{hit\_tc}), a następnie
+mnożenie tej jednej próbki przez współczynniki etapów:
+
+\begin{rust}
+let hit_tc = self.trains[hit].anticipated_travel_time as f64;
+let base_raw = dt.impact.base_raw_sampled(hit_tc, double, &mut self.rng);
+// ...
+match dt.propagation.stage_for(i as u32) {
+    Some(stage) => dt.impact.rounding.apply(stage.formula.eval(base_raw)),
+    None => continue,
+}
+\end{rust}
+
+\subsection{Konsekwencje i znaczenie}
+
+Obie reguły pokrywają się dokładnie w częstym przypadku szczególnym, gdy wszystkie
+pociągi na szlaku mają zbliżony lub identyczny \Tc{} (np.\ jednorodny ruch pasażerski na
+tej samej relacji) — wówczas $\WYP_0^{\mathrm{raw}}$ liczone z \Tc{} pociągu dotkniętego
+jest praktycznie równe wielkości liczonej z \Tc{} pociągu kolejnego. Różnica ujawnia się
+dopiero przy ruchu \emph{niejednorodnym}, gdy na jednym szlaku spotykają się pociągi o
+istotnie różnych planowych czasach przejazdu (np.\ pospieszny i osobowy). W modelu
+data-driven szybki pociąg wtórnie dotknięty otrzyma opóźnienie skalowane do \Tc{}
+\emph{wolnego} pociągu pierwotnie dotkniętego, podczas gdy w oryginale Javy — do własnego,
+krótszego \Tc.
+
+\begin{uwaga}
+Z perspektywy modelowania propagacji wtórnej żadna z reguł nie jest \emph{a priori}
+„poprawniejsza” — to dwa różne założenia o mechanizmie kaskady. Reguła data-driven (jedna
+próbka, ułamki wspólne) interpretuje opóźnienie wtórne jako \emph{cień} jednego zdarzenia
+pierwotnego, co jest spójne z modelami, w których knock-on delay wynika z zajętości
+zasobu (szlaku, peronu) przez pociąg pierwotnie opóźniony
+\cite{YuanHansen2007,Goverde2010}. Reguła Javy (ułamek własnego \Tc) interpretuje
+opóźnienie wtórne jako proporcjonalne do „wrażliwości” każdego pociągu z osobna. Wybór
+między nimi jest decyzją modelową, a nie wyłącznie implementacyjną; istotne jest, by był
+\emph{jawny}, gdyż wpływa na ilościowy kształt ogona rozkładu opóźnień
+(\cref{ch:wyniki}).
+\end{uwaga}
+
+\subsection{Status trybu ParityJava}
+
+Pierwotnym założeniem projektowym było dostarczenie dwóch trybów silnika,
+reprezentowanych przez wyliczenie \code{EngineMode::\{DataDriven, ParityJava\}}. Tryb
+\code{DataDriven} realizuje model opisany w README i \cref{ch:model} i jest jedynym
+trybem \emph{zaimplementowanym}. Tryb \code{ParityJava} miał zapewniać parytet bit w bit
+z oryginalnym prototypem — w szczególności odtwarzać regułę propagacji opartą na własnym
+\Tc{} każdego pociągu oraz dokładną sekwencję losowań pierwowzoru (replay strumienia
+RNG). Tryb ten \emph{pozostaje niezaimplementowany}.
+
+Główną przyczyną jest fakt, że kod źródłowy prototypu Javy został usunięty z
+repozytorium, co czyni weryfikację parytetu bit w bit niemożliwą do udowodnienia:
+parytet z nieistniejącym artefaktem referencyjnym jest nietestowalny. Ponieważ — jak
+argumentowano w \cref{ch:tlo} — oryginał korzystał z nieodtwarzalnego
+\code{Math.random()}, dokładny replay jego strumienia losowego i tak nie byłby
+osiągalny bez ingerencji w pierwowzór. Wyliczenie \code{EngineMode} pozostaje w kodzie
+jako jawnie udokumentowany \emph{punkt rozszerzenia} oraz nośnik decyzji projektowej, a
+próba użycia trybu \code{ParityJava} jest zasygnalizowana użytkownikowi, zamiast
+prowadzić do milczącego, błędnego wyniku.
+
+\begin{uwaga}
+Świadome pozostawienie niezaimplementowanego wariantu jako udokumentowanego punktu
+rozszerzenia — zamiast jego cichego usunięcia — jest praktyką sprzyjającą uczciwości
+dokumentacji: czytelnik kodu i wyników wie, że istnieje alternatywna reguła propagacji,
+że nie jest ona aktywna oraz dlaczego. Stanowi to jeden z elementów dyskusji ograniczeń
+narzędzia, kontynuowanej w \cref{ch:dyskusja}.
+\end{uwaga}
+
+\section{Podsumowanie}
+
+W niniejszym rozdziale przedstawiono metodykę weryfikacji symulatora DDS opartą na
+trzech filarach reprodukowalności (jeden seedowany generator ChaCha, deterministyczna
+kolejność konsumpcji RNG, deterministyczne uporządkowanie wyników w \code{BTreeMap}) oraz
+na pakiecie około dwudziestu dwóch testów obejmujących sześć kategorii metodycznych:
+testy jednostkowe formuł, testy determinizmu, zgodność empiryczną z postacią zamkniętą
+średnich rozkładów, test referencyjny przykładu AL ($\Tc=120 \Rightarrow 60/9/5$),
+testy niezmienników domeny oraz round-trip serializacji wraz z walidacją scenariuszy.
+Cały pakiet przechodzi bez ostrzeżeń \code{clippy} i \code{rustfmt}. Omówiono walidację
+strukturalną realizowaną w \code{build()} oraz — w duchu uczciwości metodologicznej —
+rozbieżność reguły propagacji kaskadowej między modelem data-driven (ułamki wspólnej
+wielkości pociągu dotkniętego) a oryginałem Javy (ułamek własnego \Tc), wraz ze
+statusem niezaimplementowanego trybu \code{ParityJava}. Tak ugruntowana metodyka
+stanowi podstawę zaufania do wyników ilościowych prezentowanych w \cref{ch:wyniki}.

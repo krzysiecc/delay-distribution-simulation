@@ -1,0 +1,456 @@
+\chapter{Tło teoretyczne i przegląd literatury}\label{ch:tlo}
+
+Niniejszy rozdział buduje podstawę pojęciową i bibliograficzną, na której opiera się projekt
+symulatora \emph{Delay Distribution Simulation} (DDS), opisany szczegółowo w rozdziałach
+\Cref{ch:model}, \Cref{ch:architektura} i \Cref{ch:implementacja}. Rozważmy kolejno: formalne
+definicje opóźnień pierwotnych i wtórnych, rodziny rozkładów prawdopodobieństwa stosowane do opisu
+wielkości opóźnień, mechanizmy ich propagacji oraz związek z przepustowością infrastruktury,
+formalizm algebry max-plus, zagadnienia predykcji i kalibracji z danych rzeczywistych, metodykę
+symulacji Monte Carlo wraz z miarami ryzyka ogonowego, klasyczny wykres ruchu pociągów, istniejące
+narzędzia symulacyjne oraz standardy danych i ramy regulacyjne. Każde stwierdzenie literaturowe
+opatrzono odsyłaczem do bibliografii; celem jest osadzenie konstrukcji inżynierskiej DDS w dorobku
+badań operacyjnych transportu kolejowego, statystyki stosowanej i metod symulacyjnych.
+
+\section{Opóźnienia w ruchu kolejowym --- definicje formalne}\label{sec:tlo-definicje}
+
+Ruch kolejowy realizowany jest zgodnie z rozkładem jazdy, czyli planem czasowo-przestrzennym
+przypisującym każdemu pociągowi ciąg zdarzeń (przyjazdów, odjazdów, przejazdów punktów
+sterowania) o ustalonych chwilach nominalnych. Rzeczywista realizacja odbiega od planu na skutek
+zakłóceń; różnica między chwilą rzeczywistą a planową danego zdarzenia jest \emph{opóźnieniem}
+tego zdarzenia \cite{HansenPachl2014,Pachl2021}. W literaturze przyjęło się rozróżniać dwie
+jakościowo odmienne klasy opóźnień, co stanowi punkt wyjścia całej analizy niezawodności
+eksploatacyjnej.
+
+\begin{definicja}[Opóźnienie pierwotne]\label{def:opoznienie-pierwotne}
+Opóźnienie pierwotne (ang. \emph{primary delay}) jest opóźnieniem powstałym z przyczyny
+zewnętrznej wobec systemu rozkładowego: awarii taboru lub infrastruktury, zdarzenia losowego
+(kolizja, ingerencja osób trzecich), wydłużonego postoju handlowego, warunków pogodowych. Jest to
+egzogeniczne zaburzenie wprowadzane do systemu, niewynikające z interakcji z innymi pociągami
+\cite{Goverde2010,YuanHansen2007}.
+\end{definicja}
+
+\begin{definicja}[Opóźnienie wtórne (knock-on)]\label{def:opoznienie-wtorne}
+Opóźnienie wtórne (ang. \emph{secondary} lub \emph{knock-on delay}) jest opóźnieniem
+przenoszonym z jednego pociągu na inny przez ograniczenia eksploatacyjne: zajętość odstępu
+blokowego, konflikt o zasób na stacji lub na szlaku jednotorowym, wymagany minimalny odstęp
+następczy (headway), zależności taborowe i obiegowe. Jest to endogeniczna reakcja systemu na
+opóźnienie pierwotne \cite{YuanHansen2007,Higgins1998}.
+\end{definicja}
+
+Formalnie, niech $d_i^{\text{plan}}$ oznacza planową, a $d_i^{\text{real}}$ rzeczywistą chwilę
+$i$-tego zdarzenia. Opóźnienie tego zdarzenia definiujemy jako
+\begin{equation}\label{eq:opoznienie-zdarzenia}
+  \delta_i \;=\; \max\!\bigl(0,\; d_i^{\text{real}} - d_i^{\text{plan}}\bigr),
+\end{equation}
+przy czym konwencja $\max(0,\cdot)$ odzwierciedla fakt, że wyprzedzenia rozkładu zwykle nie
+realizują się jako wczesne odjazdy (postój handlowy nie zostaje skrócony poniżej planu). Higgins i
+Kozan \cite{Higgins1998} formalizują dekompozycję opóźnienia w węźle miejskim jako sumę składnika
+pierwotnego i sumy wkładów wtórnych pochodzących od pociągów wyprzedzających:
+\begin{equation}\label{eq:dekompozycja}
+  \delta_i \;=\; \underbrace{p_i}_{\text{pierwotne}} \;+\;
+  \underbrace{\sum_{j \in \mathcal{P}(i)} k_{ji}}_{\text{wtórne}},
+\end{equation}
+gdzie $\mathcal{P}(i)$ jest zbiorem pociągów wchodzących w konflikt z pociągiem $i$, a $k_{ji}$
+opóźnieniem przeniesionym z $j$ na $i$. Wielkość $k_{ji}$ jest nietrywialną funkcją odstępu
+nominalnego, marginesów rozkładowych (buforów) oraz wielkości opóźnienia $\delta_j$ pociągu
+zakłócającego. Yuan i Hansen \cite{YuanHansen2007} pokazują, że oczekiwana wartość opóźnień
+wtórnych w węźle rośnie nieliniowo wraz ze stopniem wykorzystania przepustowości, co czyni
+przewidywanie $\E[k_{ji}]$ centralnym zagadnieniem oceny stabilności rozkładu jazdy.
+
+Mechanizm powstawania opóźnień pierwotnych ma charakter procesu punktowego w czasie i przestrzeni:
+zdarzenia zachodzą rzadko, ale ich wielkość bywa znaczna. Goverde \cite{Goverde2010} podkreśla, że
+modelowanie sieci wymaga odróżnienia \emph{zapadalności} (kiedy i gdzie pojawia się zaburzenie) od
+\emph{wielkości} (jak duże jest opóźnienie) oraz od \emph{propagacji} (jak rozprzestrzenia się ono
+po grafie zdarzeń). Architektura modelu opóźnień w DDS bezpośrednio odwzorowuje ten trójpodział na
+osie wyzwalania, wielkości i propagacji (por. \Cref{ch:model}), co czyni przegląd literatury z
+\Cref{sec:tlo-definicje}--\Cref{sec:tlo-maxplus} bezpośrednim uzasadnieniem decyzji projektowych.
+
+\begin{uwaga}\label{uwaga:tlo-prog}
+W praktyce eksploatacyjnej i sprawozdawczej opóźnienia poniżej pewnego progu (w Polsce 5~minut, por.
+\Cref{sec:tlo-dane}) traktuje się jako punktualne. Symulator DDS rejestruje wszystkie zdarzenia, ale
+wyłącza z agregatów statystycznych opóźnienia mniejsze od parametru \code{min\_stat\_delay}, zgodnie
+z klasyfikacją regulatora \cite{UTK2023}. Rozróżnienie to ma znaczenie przy interpretacji
+percentyli z \Cref{ch:wyniki}.
+\end{uwaga}
+
+\section{Rozkłady opóźnień i problem ciężkich ogonów}\label{sec:tlo-rozklady}
+
+Empiryczne badania danych eksploatacyjnych jednoznacznie wskazują, że wielkość opóźnienia jest
+zmienną losową o silnie prawoskośnym, ciężkoogonowym rozkładzie: większość pociągów jest
+punktualna lub nieznacznie opóźniona, lecz nieliczne incydenty generują opóźnienia o rząd
+wielkości większe i to one dominują w sumarycznej stracie czasu \cite{Yuan2006,BriggsBeck2007}.
+Konsekwencja metodologiczna jest fundamentalna: pojedyncza miara położenia, taka jak średnia
+arytmetyczna, jest niewystarczająca do oceny ryzyka, ponieważ jest silnie obciążona przez ogon i
+zarazem nie informuje o jego grubości.
+
+\begin{uwaga}[Dlaczego średnia nie wystarcza]\label{uwaga:tlo-srednia}
+Dla rozkładu o ciężkim ogonie wariancja może być duża lub --- w skrajnych przypadkach ---
+nieskończona, przez co średnia jest estymatorem niestabilnym i mylącym. Decyzje eksploatacyjne
+(rezerwy taborowe, marginesy rozkładowe, zarządzanie ryzykiem) wymagają charakterystyki ogona, a
+więc wysokich percentyli $P_{95}$, $P_{99}$ oraz wartości maksymalnej, a nie samej wartości
+oczekiwanej \cite{BriggsBeck2007}. Z tego powodu symulator DDS raportuje pełen rozkład empiryczny i
+zestaw percentyli, a nie jedynie średnią (por. \Cref{ch:wyniki}).
+\end{uwaga}
+
+Przegląd rodzin rozkładów stosowanych w literaturze i zaimplementowanych w module \code{dist} rdzenia
+\code{dds-core} zestawiono poniżej. Wszystkie są nieujemne, co odpowiada interpretacji opóźnienia
+jako czasu trwania.
+
+\begin{description}
+  \item[Rozkład wykładniczy $\Exponential(\mu)$.] Najprostszy model czasu trwania, o tempie
+    $\lambda = 1/\mu$, gęstości $f(x) = \lambda e^{-\lambda x}$ i wartości oczekiwanej $\E[X]=\mu$.
+    Charakteryzuje się brakiem pamięci, co czyni go naturalnym wyborem dla czasów oczekiwania w
+    procesach Poissona \cite{Ross2014}. Jego ogon jest jednak \emph{lekki} (wykładniczy), przez co
+    nie odwzorowuje obserwowanych ekstremów; w DDS bywa stosowany do modelowania czasu trwania
+    epizodów zakłóceniowych (reżimów).
+  \item[Rozkład log-normalny $\Lognormal(\mu,\sigma)$.] Zmienna $X = e^{N(\mu,\sigma^2)}$, gdzie
+    $N$ jest rozkładem normalnym. Wartość oczekiwana ma postać zamkniętą
+    \begin{equation}\label{eq:lognormal-mean}
+      \E[X] \;=\; e^{\mu + \sigma^2/2},
+    \end{equation}
+    a wariancja $\Var[X] = (e^{\sigma^2}-1)e^{2\mu+\sigma^2}$ rośnie szybko wraz z $\sigma$. Jest to
+    kanoniczny model wielkości opóźnień w literaturze kolejowej: powstaje naturalnie jako iloczyn
+    wielu niezależnych czynników (zasada efektu multiplikatywnego) i dobrze odwzorowuje prawą skośność
+    \cite{Yuan2006,JohnsonKotz1994}. W przykładzie referencyjnym DDS rozkład ten opisuje czas naprawy
+    przy awarii lokomotywy (typ AL, $\mu=3{,}4$, $\sigma=0{,}6$, $\E[X]\approx 36$~min).
+  \item[Rozkład Weibulla $\Weibull(k,\lambda)$.] Gęstość
+    $f(x) = \tfrac{k}{\lambda}\bigl(\tfrac{x}{\lambda}\bigr)^{k-1}e^{-(x/\lambda)^k}$, wartość
+    oczekiwana
+    \begin{equation}\label{eq:weibull-mean}
+      \E[X] \;=\; \lambda\,\Gamma\!\Bigl(1+\tfrac{1}{k}\Bigr).
+    \end{equation}
+    Parametr kształtu $k$ steruje grubością ogona: dla $k<1$ ogon jest cięższy niż wykładniczy. Rozkład
+    ten ma ugruntowane miejsce w analizie niezawodności i czasów do uszkodzenia \cite{JohnsonKotz1994}.
+  \item[Rozkład gamma $\Gammadist(k,\theta)$.] Kształt $k$, skala $\theta$, wartość oczekiwana
+    $\E[X]=k\theta$. Powstaje jako suma $k$ niezależnych zmiennych wykładniczych, co czyni go
+    naturalnym modelem łącznego czasu trwania kilku następujących po sobie zaburzeń elementarnych
+    \cite{Ross2014,JohnsonKotz1994}. W DDS opisuje awarię urządzeń sterowania ruchem (typ ASRK,
+    $k=2$, $\theta=3$).
+  \item[Rozkład $q$-wykładniczy.] Briggs i Beck \cite{BriggsBeck2007} wykazali na danych brytyjskich
+    i niemieckich, że empiryczny rozkład opóźnień jest doskonale opisywany funkcją $q$-wykładniczą
+    $f(x)\propto \bigl[1-(1-q)\beta x\bigr]^{1/(1-q)}$, wywodzącą się ze statystyki nieekstensywnej
+    Tsallisa. Dla $q>1$ rozkład ten przechodzi w potęgowy ogon, znacznie cięższy niż log-normalny.
+    Wynik ten stanowi mocne uzasadnienie traktowania wielkości opóźnienia jako pełnej zmiennej losowej,
+    a nie wartości punktowej.
+\end{description}
+
+\begin{table}[t]
+  \centering
+  \caption{Rodziny rozkładów zaimplementowane w module \code{dds-core::dist}: postać zamknięta
+    wartości oczekiwanej i charakter ogona.}\label{tab:tlo-rozklady}
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Rozkład & Parametry & $\E[X]$ & Ogon \\
+    \midrule
+    $\Uniform(a,b)$       & $a,b$            & $(a+b)/2$                     & ograniczony \\
+    $\Exponential(\mu)$   & $\mu$            & $\mu$                         & lekki (wykł.) \\
+    $\Gammadist(k,\theta)$& $k,\theta$       & $k\theta$                     & wykł. (mod. przez $k$) \\
+    $\Weibull(k,\lambda)$ & $k,\lambda$      & $\lambda\,\Gamma(1+1/k)$      & $k{<}1$: ciężki \\
+    $\Lognormal(\mu,\sigma)$ & $\mu,\sigma$  & $e^{\mu+\sigma^2/2}$          & ciężki \\
+    $q$-wykładniczy       & $q,\beta$        & zależnie od $q$               & potęgowy ($q{>}1$) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\Cref{tab:tlo-rozklady} podsumowuje te rodziny. W implementacji wartość oczekiwana liczona jest w
+postaci zamkniętej (do podglądu deterministycznego w edytorze), natomiast próbkowanie odbywa się
+przez bibliotekę \code{rand\_distr}, przy czym funkcja $\Gamma$ z \eqref{eq:weibull-mean} obliczana
+jest numerycznie przez \code{libm::tgamma}. Próbki obcinane są do wartości nieujemnych. Empiryczny
+charakter ciężkiego ogona w wynikach DDS unaocznia funkcja przeżycia w skali logarytmicznej
+przedstawiona na \Cref{fig:tlo-tail}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig_tail.pdf}
+  \caption{Funkcja przeżycia $\Pr(X>x)$ puli istotnych opóźnień w skali logarytmicznej osi
+    pionowej. Niemal liniowy przebieg na dużym zakresie świadczy o ciężkim ogonie rozkładu opóźnień,
+    zgodnie z obserwacjami \cite{BriggsBeck2007,Yuan2006}.}\label{fig:tlo-tail}
+\end{figure}
+
+\section{Propagacja opóźnień i przepustowość}\label{sec:tlo-propagacja}
+
+Propagacja opóźnień jest mechanizmem, przez który lokalne zaburzenie pierwotne rozlewa się na inne
+pociągi i inne fragmenty sieci. Kluczowymi nośnikami propagacji są ograniczenia eksploatacyjne
+wynikające z bezpieczeństwa ruchu i ograniczonej przepustowości infrastruktury
+\cite{HansenPachl2014,Pachl2021}.
+
+\paragraph{Następstwo i odstęp blokowy.} Pociągi jadące w tym samym kierunku muszą zachowywać
+minimalny odstęp następczy (headway), wynikający z podziału linii na odstępy blokowe i czasu
+zajętości odstępu. Jeśli pociąg poprzedzający zwolni lub zatrzyma się, pociąg następny --- mimo że
+sam nie doznał zaburzenia pierwotnego --- musi zredukować prędkość lub czekać, dziedzicząc część
+opóźnienia poprzednika. Jest to bezpośrednie źródło opóźnień wtórnych z \Cref{def:opoznienie-wtorne}.
+
+\paragraph{Konflikty węzłowe i jednotorówki.} W węzłach (stacjach) konflikt powstaje, gdy dwa pociągi
+ubiegają się o ten sam tor lub przebieg; na liniach jednotorowych dochodzi do konfliktów
+przeciwkierunkowych rozwiązywanych przez krzyżowania na mijankach. Yuan \cite{Yuan2006} oraz Yuan i
+Hansen \cite{YuanHansen2007} opracowali stochastyczne modele opóźnień knock-on w stacjach,
+estymując oczekiwane opóźnienia wtórne jako funkcję rozkładów czasów przyjazdu i struktury
+przebiegów. Jednotorowość jest w DDS modelowana jawnie: szlak ma atrybut \code{double\_track}, a
+formuła \code{DoubleIfSingleTrack} podwaja wielkość opóźnienia na linii jednotorowej, co odzwierciedla
+zwiększoną wrażliwość takich odcinków (typ WCZ w przykładzie referencyjnym).
+
+\paragraph{Modele kolejkowe i fazowe.} Z perspektywy teorii kolejek opóźnienia można modelować jako
+czasy oczekiwania w systemie z ograniczoną liczbą serwerów (torów). Meester i Muns
+\cite{MeesterMuns2007} wykazali, że rozkład opóźnień propagujących się przez sieć jest dobrze
+przybliżany rozkładem fazowym (phase-type), co pozwala na analityczne wyrażenie złożonej dynamiki
+kaskady. Büker i Seybold \cite{BukerSeybold2012} rozwinęli to podejście na sieci wielkoskalowe,
+podkreślając, że założenie niezależności zdarzeń elementarnych jest zwykle nierealistyczne ---
+zaburzenia klastrują się w czasie (np. epizody pogodowe) i w przestrzeni. Obserwacja ta jest
+bezpośrednim uzasadnieniem mechanizmu \emph{reżimu} w DDS, w którym hazard wyzwalania jest podnoszony
+przez mnożnik na czas trwania epizodu (proces on/off; por. \Cref{ch:model}).
+
+\begin{wniosek}\label{wniosek:tlo-przepustowosc}
+Im wyższy stopień wykorzystania przepustowości, tym mniejsze marginesy rozkładowe (bufory)
+pochłaniające zaburzenia, a w konsekwencji tym silniejsza i dalej sięgająca propagacja opóźnień
+wtórnych \cite{YuanHansen2007,Goverde2010}. Stąd zapadalność opóźnień powinna skalować się z
+intensywnością ruchu --- w DDS realizują to wyzwalacze ekspozycyjne typu \code{per\_train\_minute}
+oraz \code{per\_track\_km\_minute}, dla których prawdopodobieństwo zdarzenia rośnie z liczbą
+pociągów i z pociągo-kilometrami.
+\end{wniosek}
+
+Sam model kaskady w DDS przypisuje pociągowi dotkniętemu (indeks $i=0$) opóźnienie
+$\ceil{B}$, gdzie $B$ jest pojedynczą próbką wielkości, a kolejnym pociągom $i\ge 1$ ułamek tej
+samej próbki według etapów propagacji. Przykładowo dla awarii lokomotywy o $B=60$~min etapy
+$1/7$ i $1/14$ dają $\ceil{60\cdot 0{,}142857}=9$~min oraz $\ceil{60\cdot 0{,}071428}=5$~min dla
+kolejnych pociągów (por. przykład obliczeniowy w \Cref{ch:model}). Stosowanie tej samej próbki dla
+całej kaskady oznacza, że opóźnienia wtórne podążają za wielkością opóźnienia pierwotnego, zgodnie z
+intuicją dekompozycji \eqref{eq:dekompozycja}.
+
+\section{Algebra max-plus i sieci event-activity}\label{sec:tlo-maxplus}
+
+Formalnym językiem opisu propagacji opóźnień w sieciach kolejowych jest algebra max-plus oraz
+oparte na niej grafy zdarzeń-czynności (event-activity networks). Algebra max-plus to półpierścień
+$(\mathbb{R}\cup\{-\infty\},\oplus,\otimes)$ z operacjami $a\oplus b = \max(a,b)$ oraz
+$a\otimes b = a+b$. Operacja $\oplus = \max$ odwzorowuje synchronizację (zdarzenie czeka na
+najpóźniejszy z warunków wejściowych), a $\otimes = +$ akumulację czasów trwania czynności
+\cite{Heidergott2006maxplus}.
+
+\begin{definicja}[Graf zdarzeń-czynności]\label{def:tlo-event-activity}
+Sieć zdarzeń-czynności to graf skierowany, w którym wierzchołki reprezentują zdarzenia
+rozkładowe (przyjazdy, odjazdy), a łuki --- czynności o określonych czasach minimalnych: jazdę na
+szlaku, postój, następstwo, obieg taboru, przesiadkę. Dynamika czasów realizacji zdarzeń wyraża się
+liniowo w algebrze max-plus jako $x(k{+}1) = A \otimes x(k)$, gdzie $x$ jest wektorem chwil zdarzeń,
+a $A$ macierzą czasów czynności \cite{Goverde2007maxplus,Heidergott2006maxplus}.
+\end{definicja}
+
+Goverde \cite{Goverde2007maxplus} wykorzystał teorię max-plus do analizy stabilności rozkładu jazdy:
+wartość własna macierzy systemu wyznacza krytyczny okres rozkładu, a struktura wektorów własnych ---
+zdolność do tłumienia zaburzeń. Goverde \cite{Goverde2010} podał wydajny algorytm propagacji
+opóźnień na grafie zdarzeń-czynności dla sieci wielkoskalowych, działający w czasie liniowym względem
+liczby łuków, co umożliwia analizę całych sieci krajowych.
+
+\begin{uwaga}\label{uwaga:tlo-maxplus-dds}
+DDS świadomie \emph{nie} implementuje pełnego rozwiązywania max-plus. Zamiast wyznaczać punkt stały
+sieci zdarzeń, symulator odtwarza dynamikę ruchu krok po kroku w czasie dyskretnym (tick = 1~minuta),
+co czyni go modelem mikrosymulacyjnym, a nie analitycznym. Formalizm max-plus pozostaje jednak
+istotnym układem odniesienia: synchronizacja przez $\max$ odpowiada regule oczekiwania pociągu na
+zwolnienie zasobu, a akumulacja przez $+$ --- sumowaniu opóźnień w kaskadzie (\Cref{def:opoznienie-wtorne}).
+Dyskusję tego wyboru projektowego zawiera \Cref{ch:dyskusja}.
+\end{uwaga}
+
+\section{Predykcja i kalibracja z danych rzeczywistych}\label{sec:tlo-predykcja}
+
+Wiarygodność modelu opóźnień zależy od jakości jego parametryzacji. Dwa nurty literatury są tu
+istotne: predykcja czasów jazdy i opóźnień w czasie rzeczywistym oraz kalibracja parametrów zaburzeń
+na podstawie danych historycznych.
+
+\paragraph{Predykcja.} Kecman i Goverde \cite{KecmanGoverde2015} opracowali modele predykcyjne czasów
+jazdy i postoju, pokazując, że uwzględnienie zmienności tych czasów istotnie poprawia trafność
+prognoz. Corman i Kecman \cite{CormanKecman2018} zaproponowali stochastyczną predykcję opóźnień w
+czasie rzeczywistym z użyciem sieci bayesowskich, jawnie modelując propagację niepewności wzdłuż
+trasy pociągu. Prace te uzasadniają traktowanie czasów jazdy i wielkości opóźnień jako rozkładów, a
+nie wartości punktowych --- co jest centralnym założeniem stochastycznego trybu DDS.
+
+\paragraph{Kalibracja.} Aby symulacja odzwierciedlała rzeczywistość, parametry rozkładów zaburzeń
+muszą być dopasowane do danych. Cui, Martin i Zhao \cite{Cui2016calibration} przedstawili metodę
+kalibracji parametrów zaburzeń przez inżynierię odwrotną z zarejestrowanych przebiegów. Medeossi,
+Longo i de Fabris \cite{Medeossi2011} pokazali, jak stochastyczne czasy zajętości (blocking times)
+wyznaczone z danych mogą poprawić planowanie rozkładu. W kontekście DDS oznacza to, że parametry
+takie jak $\mu$, $\sigma$ rozkładu log-normalnego dla typu AL czy tempo $\lambda$ wyzwalacza
+ekspozycyjnego powinny w docelowym zastosowaniu pochodzić z dopasowania do danych GTFS-RT lub
+rejestrów punktualności (por. \Cref{sec:tlo-dane} i \Cref{ch:dyskusja}), a nie być przyjmowane
+arbitralnie.
+
+\begin{table}[t]
+  \centering
+  \caption{Mapowanie zagadnień literaturowych na decyzje projektowe DDS.}\label{tab:tlo-mapowanie}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Zagadnienie & Źródła & Mechanizm w DDS \\
+    \midrule
+    Opóźnienia knock-on        & \cite{YuanHansen2007,Higgins1998} & propagacja kaskadowa po \code{on\_track} \\
+    Ciężkie ogony              & \cite{BriggsBeck2007,Yuan2006}    & próbkowanie z rozkładów, percentyle \\
+    Klastrowanie zaburzeń      & \cite{MeesterMuns2007,BukerSeybold2012} & reżim on/off, mnożnik hazardu \\
+    Skalowanie z przepustowością & \cite{Goverde2010,YuanHansen2007} & wyzwalacze ekspozycyjne \\
+    Kalibracja z danych        & \cite{Cui2016calibration,Medeossi2011} & format scenariusza \code{.dds.toml} \\
+    Reprodukowalność           & \cite{LawSim2015}                 & jeden seedowalny RNG \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\Cref{tab:tlo-mapowanie} zestawia powyższe zagadnienia z konkretnymi mechanizmami symulatora,
+domykając logikę przejścia od literatury do implementacji.
+
+\section{Symulacja Monte Carlo i miary ryzyka ogonowego}\label{sec:tlo-montecarlo}
+
+Ze względu na stochastyczny charakter zaburzeń, pojedynczy przebieg symulacji jest tylko jedną
+realizacją procesu losowego. Aby scharakteryzować rozkład wyjścia, stosuje się metodę Monte Carlo:
+wielokrotne, niezależne przebiegi z różnymi ziarnami generatora, a następnie analizę zagregowanej
+próby \cite{LawSim2015,RobertCasella2004}.
+
+\begin{definicja}[Estymator Monte Carlo]\label{def:tlo-mc}
+Niech $g(X)$ będzie interesującą charakterystyką wyjścia (np. percentylem opóźnienia), a $X^{(1)},
+\ldots,X^{(N)}$ niezależnymi realizacjami uzyskanymi z $N$ przebiegów. Estymatorem Monte Carlo
+wartości oczekiwanej jest średnia próbkowa
+\begin{equation}\label{eq:mc-estymator}
+  \widehat{\theta}_N \;=\; \frac{1}{N}\sum_{n=1}^{N} g\bigl(X^{(n)}\bigr),
+\end{equation}
+zbieżna na mocy prawa wielkich liczb do $\theta = \E[g(X)]$, z błędem standardowym malejącym jak
+$O(N^{-1/2})$ \cite{RobertCasella2004,Ross2014}.
+\end{definicja}
+
+W analizie wyjścia symulacji stochastycznej istotne jest oszacowanie nie tylko punktowe, lecz i
+przedziałowe; Law \cite{LawSim2015} omawia konstrukcję przedziałów ufności dla średnich i percentyli
+oraz dobór liczby przebiegów. W DDS realizowanych jest $N$ niezależnych przebiegów po ziarnach
+$\text{base}\ldots\text{base}{+}N$, zrównoleglonych przez bibliotekę \code{rayon}; pula istotnych
+opóźnień ze wszystkich przebiegów tworzy rozkład empiryczny, z którego wyznaczane są percentyle przez
+interpolację liniową na posortowanej próbie (por. \Cref{ch:implementacja}).
+
+\paragraph{Miary ryzyka ogonowego.} Zgodnie z motywacją z \Cref{uwaga:tlo-srednia}, kluczowymi
+miarami wyjścia są wysokie percentyle. Percentyl $P_q$ jest taką wartością, że $q\%$ obserwacji jej
+nie przekracza; w terminologii zarządzania ryzykiem $P_{95}$ i $P_{99}$ odpowiadają wartości
+zagrożonej (Value-at-Risk) na poziomach ufności $95\%$ i $99\%$. Dla puli z przykładu referencyjnego
+(2000~przebiegów Monte Carlo, ziarno bazowe $0$) uzyskano $n=4505$ istotnych opóźnień o średniej
+$52{,}2$~min, lecz medianie zaledwie $P_{50}=31$~min, podczas gdy $P_{95}=172$~min, a $P_{99}=333$~min ---
+co dobitnie ilustruje rozziew między miarą położenia a ryzykiem ogonowym. Rozkład empiryczny puli oraz
+rozkład próbkowy średniego opóźnienia na przebieg przedstawiają \Cref{fig:tlo-dist} i
+\Cref{fig:tlo-mcmean}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig_distribution.pdf}
+  \caption{Histogram i dystrybuanta empiryczna puli istotnych opóźnień z 2000 przebiegów Monte
+    Carlo, z zaznaczonymi markerami $P_{95}$ i $P_{99}$. Skrajna prawoskośność potwierdza, że
+    średnia ($52{,}2$~min) leży znacznie powyżej mediany ($31$~min).}\label{fig:tlo-dist}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig_mc_mean.pdf}
+  \caption{Rozkład próbkowy średniego opóźnienia na przebieg (2000 przebiegów). Zmienność tej
+    statystyki (śr.\ $47{,}5$~min, odch.\ std.\ $44{,}6$~min) uzasadnia konieczność wielokrotnych
+    przebiegów Monte Carlo zamiast pojedynczej symulacji \cite{LawSim2015}.}\label{fig:tlo-mcmean}
+\end{figure}
+
+Warunkiem poprawnej analizy Monte Carlo jest niezależność i powtarzalność przebiegów. DDS używa
+jednego generatora \code{StdRng} (z rodziny ChaCha, strumieniowej i o dobrych własnościach
+statystycznych \cite{Bernstein2008chacha,LEcuyer2012rng}), seedowanego deterministycznie. Każdy
+przebieg Monte Carlo otrzymuje własny, rozłączny strumień losowości, dzięki czemu trójka (ziarno,
+scenariusz, tryb) wyznacza wynik bit-w-bit, co jest wymogiem narzędzia analitycznego
+\cite{LawSim2015}.
+
+\section{Wykres ruchu pociągów (Bildfahrplan)}\label{sec:tlo-wykres}
+
+Klasycznym narzędziem wizualizacji ruchu kolejowego jest wykres ruchu pociągów, znany w literaturze
+niemieckojęzycznej jako \emph{Bildfahrplan}, a w polskiej praktyce eksploatacyjnej PKP~PLK jako
+wykres czas--droga. Jego początki sięgają XIX~wieku i prac inżynierów kolei francuskich, a do dziś
+pozostaje on podstawowym instrumentem konstrukcji i analizy rozkładu jazdy \cite{HansenPachl2014,Pachl2021}.
+
+\begin{definicja}[Wykres ruchu pociągów]\label{def:tlo-bildfahrplan}
+Wykres ruchu pociągów to diagram, w którym oś pozioma reprezentuje czas, a oś pionowa --- drogę
+(skumulowany dystans wzdłuż ciągu stacji). Stacje odwzorowane są jako linie poziome, a każdy pociąg
+jako polilinia łącząca jego kolejne położenia. Nachylenie odcinka jest odwrotnie proporcjonalne do
+prędkości; odcinek poziomy oznacza postój lub oczekiwanie (opóźnienie), a przecięcia polilinii ---
+krzyżowania lub wyprzedzania \cite{HansenPachl2014}.
+\end{definicja}
+
+Wykres ten pełni podwójną rolę operacyjną: planistyczną (konstrukcja rozkładu wolnego od konfliktów,
+z widocznymi marginesami następstwa) oraz diagnostyczną (czytelne ujawnienie miejsc, w których
+opóźnienia narastają i propagują się na inne pociągi) \cite{Pachl2021}. W DDS wykres budowany jest z
+trajektorii zarejestrowanych podczas symulacji: pociągi grupowane są w \emph{korytarze} o wspólnej
+stacji startowej i ciągu szlaków, a oś drogi odpowiada skumulowanemu dystansowi. Diagram eksportowany
+jest do formatu SVG. \Cref{fig:tlo-graf} przedstawia przykładowy wykres dla relacji
+Wrocław--Wałbrzych, na którym widoczny jest charakterystyczny schodek opóźnienia (odcinek poziomy)
+na linii jednego z pociągów w rejonie Świdnicy --- bezpośrednia wizualizacja zdarzenia knock-on z
+\Cref{def:opoznienie-wtorne}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/train-graph-walb.png}
+  \caption{Wykres ruchu pociągów dla relacji Wrocław--Wałbrzych (ziarno~7). Oś pozioma: czas [min];
+    oś pionowa: dystans [km]; linie poziome: stacje. Widoczny schodek (odcinek poziomy) na linii
+    czerwonego pociągu w rejonie Świdnicy odpowiada opóźnieniu i jego propagacji na odcinku
+    jednotorowym.}\label{fig:tlo-graf}
+\end{figure}
+
+\section{Istniejące narzędzia symulacyjne i pozycjonowanie DDS}\label{sec:tlo-narzedzia}
+
+W obszarze symulacji ruchu kolejowego istnieje kilka dojrzałych narzędzi, względem których należy
+spozycjonować DDS.
+
+\paragraph{OpenTrack.} Mikroskopowy symulator opracowany na ETH Zürich, odwzorowujący ruch pociągów
+na poziomie pojedynczych sygnałów i dynamiki trakcji, z dokładnym modelem infrastruktury i taboru
+\cite{NashHuerlimann2004}. Jest standardem przemysłowym dla studiów przepustowości i testowania
+rozkładów, lecz wymaga szczegółowych danych wejściowych i licencji komercyjnej.
+
+\paragraph{RailSys.} Zintegrowane środowisko planowania infrastruktury i rozkładu jazdy z modułem
+symulacji opartym na czasach zajętości (blocking times), stosowane przez zarządców infrastruktury do
+oceny przyszłych potrzeb sieciowych \cite{Bendfeldt2000railsys}. Podobnie jak OpenTrack, jest to
+rozbudowane narzędzie komercyjne.
+
+\paragraph{LinTim.} Akademicki zestaw narzędzi do zintegrowanej optymalizacji transportu publicznego
+(planowanie linii, rozkładów, obiegów, robustności), rozwijany jako otwarte oprogramowanie
+badawcze \cite{SchieweLinTim2023}. Akcentuje optymalizację matematyczną bardziej niż mikrosymulację
+stochastyczną.
+
+\begin{uwaga}[Pozycjonowanie DDS]\label{uwaga:tlo-pozycja}
+DDS nie aspiruje do zastąpienia mikrosymulatorów przemysłowych ani pakietów optymalizacyjnych.
+Wyróżnia go: (i)~\emph{ukierunkowanie na rozkład} wielkości opóźnień i ryzyko ogonowe ($P_{95}/P_{99}$)
+zamiast pojedynczych scenariuszy; (ii)~\emph{model data-driven} --- typy opóźnień są danymi
+(serializowalnymi, walidowalnymi, edytowalnymi w GUI), a nie zakodowanymi podklasami;
+(iii)~\emph{pełna reprodukowalność} bit-w-bit dzięki jednemu seedowanemu RNG; (iv)~lekkość i
+otwartość (Rust, brak zależności od ciężkich, komercyjnych pakietów). DDS sytuuje się więc jako
+narzędzie dydaktyczno-analityczne do badania propagacji opóźnień i ryzyka ogonowego na poziomie
+mezoskopowym, komplementarne wobec wymienionych systemów. Szczegółową dyskusję ograniczeń zawiera
+\Cref{ch:dyskusja}.
+\end{uwaga}
+
+\section{Dane i ramy regulacyjne}\label{sec:tlo-dane}
+
+\paragraph{GTFS i GTFS-Realtime.} General Transit Feed Specification (GTFS) jest otwartym standardem
+opisu statycznych rozkładów jazdy transportu zbiorowego (przystanki, trasy, kursy, czasy),
+powszechnie udostępnianym przez przewoźników \cite{GTFS}. Rozszerzenie GTFS-Realtime przekazuje
+informacje o stanie bieżącym: aktualizacje opóźnień, pozycje pojazdów, komunikaty serwisowe
+\cite{GTFSRealtime}. Standardy te stanowią naturalne źródło danych do kalibracji parametrów DDS
+(\Cref{sec:tlo-predykcja}): strumień GTFS-RT pozwala estymować empiryczne rozkłady opóźnień i tempa
+zdarzeń. Format scenariusza \code{.dds.toml} został zaprojektowany tak, by takie sparametryzowane
+typy opóźnień mogły być wprost zapisane i odtworzone.
+
+\paragraph{Klasyfikacja UTK i próg pięciu minut.} W Polsce regulator rynku --- Urząd Transportu
+Kolejowego --- klasyfikuje punktualność z progiem $5$~minut: pociąg uznaje się za punktualny, jeżeli
+opóźnienie nie przekracza $5$~minut \cite{UTK2023}. Próg ten jest stosowany w sprawozdawczości
+punktualności i wpływa na interpretację wyników. DDS odwzorowuje tę regułę parametrem
+\code{min\_stat\_delay} (domyślnie $5$~min): opóźnienia mniejsze są rejestrowane, ale wyłączane z
+agregatów statystycznych (por. \Cref{uwaga:tlo-prog}). Reguły prowadzenia ruchu, w tym zasady
+następstwa i pierwszeństwa decydujące o propagacji opóźnień wtórnych, określa instrukcja Ir-1
+\cite{PLKIr1}; jej zapisy stanowią eksploatacyjny kontekst mechanizmów modelowanych w
+\Cref{sec:tlo-propagacja}.
+
+\section{Podsumowanie rozdziału}\label{sec:tlo-podsumowanie}
+
+W rozdziale zestawiono podstawy teoretyczne projektu DDS. Wykazano, że (i)~rozróżnienie opóźnień
+pierwotnych i wtórnych \cite{YuanHansen2007,Higgins1998,Goverde2010} prowadzi do trójpodziału modelu
+na wyzwalanie, wielkość i propagację; (ii)~empiryczna ciężkoogonowość rozkładu opóźnień
+\cite{BriggsBeck2007,Yuan2006,JohnsonKotz1994} uzasadnia próbkowanie z rozkładów i raportowanie
+percentyli zamiast samej średniej; (iii)~propagacja knock-on i jej związek z przepustowością
+\cite{MeesterMuns2007,BukerSeybold2012} motywują wyzwalacze ekspozycyjne i mechanizm reżimu;
+(iv)~algebra max-plus \cite{Goverde2007maxplus,Heidergott2006maxplus} dostarcza formalnego układu
+odniesienia dla synchronizacji i akumulacji; (v)~predykcja i kalibracja z danych
+\cite{KecmanGoverde2015,CormanKecman2018,Cui2016calibration,Medeossi2011} osadzają parametryzację w
+danych rzeczywistych; (vi)~metodyka Monte Carlo \cite{LawSim2015,RobertCasella2004,Ross2014}
+wyznacza sposób analizy wyjścia i miary ryzyka ogonowego; (vii)~wykres ruchu pociągów
+\cite{HansenPachl2014,Pachl2021} stanowi kanoniczne narzędzie diagnozy; (viii)~istniejące narzędzia
+\cite{NashHuerlimann2004,Bendfeldt2000railsys,SchieweLinTim2023} pozwalają spozycjonować DDS jako
+otwarte, ukierunkowane na rozkład narzędzie mezoskopowe; oraz (ix)~standardy GTFS
+\cite{GTFS,GTFSRealtime} i regulacje krajowe \cite{UTK2023,PLKIr1} określają źródła danych i ramy
+interpretacyjne. Tak zarysowane tło przygotowuje formalne wyłożenie modelu w \Cref{ch:model}.

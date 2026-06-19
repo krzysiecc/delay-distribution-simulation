@@ -70,6 +70,9 @@ enum Command {
         /// Write one row per run to this CSV file.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Write every pooled significant delay (one per line) to this CSV file.
+        #[arg(long)]
+        delays_csv: Option<PathBuf>,
     },
 }
 
@@ -241,6 +244,7 @@ fn main() -> Result<()> {
             runs,
             base_seed,
             csv,
+            delays_csv,
         } => {
             let base = dds_scenario::load_and_build(&scenario)
                 .with_context(|| format!("loading {}", scenario.display()))?;
@@ -303,6 +307,17 @@ fn main() -> Result<()> {
                 }
                 w.flush()?;
                 println!("  wrote {}", path.display());
+            }
+
+            if let Some(path) = delays_csv {
+                let mut w = csv::Writer::from_path(&path)
+                    .with_context(|| format!("writing {}", path.display()))?;
+                w.write_record(["delay_min"])?;
+                for d in &pooled {
+                    w.write_record([d.to_string()])?;
+                }
+                w.flush()?;
+                println!("  wrote {} ({} delays)", path.display(), pooled.len());
             }
             Ok(())
         }

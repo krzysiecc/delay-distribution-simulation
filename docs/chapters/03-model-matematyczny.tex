@@ -1,0 +1,896 @@
+\chapter{Model matematyczny symulacji}\label{ch:model}
+
+Niniejszy rozdział stanowi formalny rdzeń pracy. Przedstawiono w nim
+matematyczny opis symulatora \emph{Delay Distribution Simulation} (DDS): od
+struktury sieci kolejowej jako grafu, przez dyskretny model czasu i kinematyki
+pociągu, aż po pełną, data-driven specyfikację stochastycznego modelu
+opóźnień oraz dowody własności determinizmu i reprodukowalności. Każdą
+konstrukcję wprowadzono w sposób umożliwiający bezpośrednie odwzorowanie na kod
+warstwy \code{dds-core}, którego realizację omówiono w \Cref{ch:implementacja}.
+Celem rozdziału jest dostarczenie aparatu pojęciowego, który pozwala traktować
+całkowite opóźnienie pociągu jako zmienną losową o charakterze ciężkoogonowym i
+analizować jej rozkład ilościowo (P95/P99), co jest właściwym przedmiotem
+narzędzia analitycznego \cite{BriggsBeck2007,Yuan2006,LawSim2015}.
+
+Przyjęto następujące konwencje notacyjne. Liczby dziesiętne zapisuje się
+przecinkiem. Przez $\E[X]$ oznacza się wartość oczekiwaną, przez $\Pr(A)$ —
+prawdopodobieństwo zdarzenia, a przez $\Var(X)$ — wariancję. Funkcje sufit i
+podłoga zapisuje się odpowiednio $\ceil{x}$ i $\floor{x}$. Symbolem $\Tc$
+oznacza się planowy (zakładany) czas przejazdu pociągu, wyrażony w minutach.
+
+\section{Sieć kolejowa jako graf}\label{sec:model-graf}
+
+Topologię infrastruktury reprezentuje się grafem nieskierowanym z atrybutami na
+krawędziach. Wybór grafu nieskierowanego jest celowy: szlak kolejowy łączy dwie
+stacje symetrycznie, a kierunek ruchu pociągu po szlaku wynika z trasy, nie z
+orientacji krawędzi. W odróżnieniu od narzędzi mikroskopowych
+\cite{NashHuerlimann2004,Bendfeldt2000railsys}, które modelują pojedyncze
+tory, semafory i odcinki blokowe, DDS przyjmuje granulację mezoskopową:
+krawędź odpowiada szlakowi między dwiema posterunkami, a jego dwutorowość
+sprowadza się do pojedynczego atrybutu logicznego.
+
+\begin{definicja}[Sieć kolejowa]\label{def:siec}
+\emph{Siecią kolejową} nazywamy trójkę $G=(V,E,\Phi)$, gdzie $V$ to skończony
+zbiór \emph{stacji} (wierzchołków), $E$ to skończony zbiór \emph{szlaków}
+(krawędzi), a każda krawędź $e\in E$ jest nieuporządkowaną parą
+$\{a(e),b(e)\}\subseteq V$, $a(e)\neq b(e)$. Funkcja atrybutów
+$\Phi$ przypisuje każdemu szlakowi $e$ trójkę
+\[
+  \Phi(e) = \bigl(\vmax(e),\, \delta(e),\, \mathrm{len}(e)\bigr),
+\]
+gdzie $\vmax(e)\in\mathbb{N}$ to prędkość maksymalna [km/h],
+$\delta(e)\in\{0,1\}$ to wskaźnik dwutorowości ($1$ = dwutorowy),
+a $\mathrm{len}(e)\in\mathbb{R}_{>0}$ to długość szlaku [km].
+\end{definicja}
+
+Każdej stacji $v\in V$ towarzyszy położenie $\mathbf{p}(v)\in\mathbb{R}^2$ na
+płótnie edytora, traktowane jako współrzędne kartezjańskie w kilometrach.
+Długość szlaku nie jest niezależnym parametrem, lecz wielkością wyprowadzoną z
+geometrii — jest to odległość euklidesowa końców szlaku:
+\begin{equation}\label{eq:len}
+  \mathrm{len}(e) \;=\; \bigl\lVert \mathbf{p}(a(e)) - \mathbf{p}(b(e)) \bigr\rVert
+  \;=\; \sqrt{\bigl(p_x(a)-p_x(b)\bigr)^2 + \bigl(p_y(a)-p_y(b)\bigr)^2}.
+\end{equation}
+Decyzja, by długość wynikała z położenia stacji, jest świadomym uproszczeniem:
+ułatwia edycję mapy (przeciągnięcie stacji zmienia geometrię szlaku) kosztem
+pominięcia rzeczywistego, łukowego przebiegu linii. W kodzie odpowiada temu
+metoda \code{Network::track\_length}, która zwraca
+$\lVert \mathbf{p}(a)-\mathbf{p}(b)\rVert$ przez \code{Vec2::distance}.
+
+\begin{definicja}[Trasa i pociąg]\label{def:trasa}
+\emph{Trasą} nazywamy skończony ciąg szlaków
+$R=(e_1,e_2,\dots,e_m)$, $e_i\in E$, taki że kolejne szlaki dzielą wspólny
+wierzchołek, tj. istnieje ciąg stacji $(s_0,s_1,\dots,s_m)$ z
+$e_i=\{s_{i-1},s_i\}$. \emph{Pociągiem} nazywamy krotkę
+$\tau=(R,\, s_0,\, f_0,\, b)$, gdzie $R$ jest trasą,
+$s_0$ stacją startową równą pierwszemu krańcowi szlaku $e_1$,
+$f_0\in\mathbb{N}$ chwilą wprowadzenia do ruchu (numer ticku startu),
+a $b\in\mathbb{N}$ liczbą \emph{nawrotów} ponad jeden przejazd
+($b=0$ oznacza jeden przejazd w jedną stronę).
+\end{definicja}
+
+Warunek ciągłości trasy gwarantuje, że pociąg po dojściu do krańca szlaku $e_i$
+może bez przerwy wejść na $e_{i+1}$ od wspólnej stacji $s_i$. W
+\Cref{ch:implementacja} pokazano, że logikę przejść między szlakami realizuje
+funkcja \code{next\_leg}, która dla nawrotów ($b>0$) odwraca kierunek
+iteracji po trasie, nie zmieniając samego ciągu szlaków.
+
+\begin{definicja}[Spójność i brak izolacji]\label{def:spojnosc}
+Sieć $G=(V,E,\Phi)$ spełnia \emph{warunek braku wierzchołków izolowanych},
+jeżeli każda stacja jest incydentna do co najmniej jednego szlaku:
+\begin{equation}\label{eq:no-isolated}
+  \forall\, v\in V \;\; \exists\, e\in E:\quad v\in\{a(e),b(e)\}.
+\end{equation}
+\end{definicja}
+
+Warunek \eqref{eq:no-isolated} jest minimalnym wymogiem sensowności sieci: stacja
+bez żadnego szlaku nie może być ani początkiem, ani celem trasy, a jej obecność
+świadczy o błędzie edycyjnym. Walidator (metoda
+\code{Network::has\_no\_isolated\_stations}) buduje zbiór wierzchołków
+incydentnych $I=\bigcup_{e\in E}\{a(e),b(e)\}$ i sprawdza inkluzję $V\subseteq I$;
+metoda \code{isolated\_stations} zwraca różnicę $V\setminus I$, by edytor mógł
+wskazać użytkownikowi wadliwe stacje. Zauważmy, że pełna spójność grafu (istnienie
+ścieżki między każdą parą stacji) nie jest wymagana — sieć może składać się z
+kilku rozłącznych komponentów, o ile żadna stacja nie pozostaje samotna; trasy są
+predefiniowane, więc algorytm wyznaczania ścieżek jest zbędny, co uzasadnia użycie
+\code{slotmap} zamiast \code{petgraph}.
+
+\begin{przyklad}[Sieć referencyjna „Dolny Śląsk"]\label{ex:siec-dolny-slask}
+Scenariusz \code{dolny-slask-stochastic.dds.toml} definiuje sieć o sześciu
+stacjach $V=\{$Wrocław Gł., Świdnica, Wałbrzych, Legnica, Opole, Rawicz$\}$ i
+pięciu szlakach. Cztery szlaki wychodzą promieniście z Wrocławia
+(WRO--LEG, $\vmax=160$, dwutorowy; WRO--OPL, $\vmax=140$, dwutorowy;
+WRO--RAW, $\vmax=120$, dwutorowy; WRO--SWI, $\vmax=120$, dwutorowy), a piąty,
+SWI--WALB ($\vmax=80$, \emph{jednotorowy}), przedłuża relację do Wałbrzycha.
+Graf ma strukturę gwiazdy z jednym ramieniem dwuszlakowym; każda stacja jest
+incydentna do co najmniej jednego szlaku, więc warunek
+\eqref{eq:no-isolated} jest spełniony. Architekturę tej sieci ilustruje
+\Cref{fig:siec-tikz}.
+\end{przyklad}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  station/.style={circle, draw, thick, minimum size=7mm, inner sep=1pt, font=\small},
+  dbl/.style={thick},
+  sgl/.style={thick, dashed},
+  every edge quotes/.style={font=\scriptsize, fill=white, inner sep=1pt}
+]
+  \node[station] (WRO) at (0,0) {WRO};
+  \node[station] (LEG) at (-2.6,1.6) {LEG};
+  \node[station] (OPL) at (2.6,1.4) {OPL};
+  \node[station] (RAW) at (2.2,-1.8) {RAW};
+  \node[station] (SWI) at (-2.4,-1.4) {SWI};
+  \node[station] (WALB) at (-4.6,-2.6) {WALB};
+
+  \draw[dbl] (WRO) edge["v160"] (LEG);
+  \draw[dbl] (WRO) edge["v140"] (OPL);
+  \draw[dbl] (WRO) edge["v120"] (RAW);
+  \draw[dbl] (WRO) edge["v120"] (SWI);
+  \draw[sgl] (SWI) edge["v80 (1-tor)"] (WALB);
+\end{tikzpicture}
+\caption{Sieć referencyjna „Dolny Śląsk" jako graf nieskierowany. Linie ciągłe
+— szlaki dwutorowe ($\delta=1$), linia przerywana — szlak jednotorowy
+($\delta=0$, SWI--WALB), istotny dla typu opóźnienia WCZ. Etykiety podają
+$\vmax$ [km/h].}
+\label{fig:siec-tikz}
+\end{figure}
+
+\section{Dyskretny model czasu i planowy czas przejazdu}\label{sec:model-czas}
+
+\subsection{Tick jako jednostka czasu}
+
+Czas symulacji jest dyskretny. Podstawową jednostką (\emph{tickiem}) jest jedna
+minuta, a stan świata zmienia się skokowo na granicach ticków. Numer bieżącego
+ticku oznaczamy $f\in\mathbb{N}$ (pole \code{frame}). Wybór minuty jako kroku
+czasu wynika z rozdzielczości danych eksploatacyjnych i sprawozdawczości
+przewozowej, w której opóźnienia raportuje się w pełnych minutach
+\cite{UTK2023,HansenPachl2014}, oraz z faktu, że typowe czasy przejazdu na
+analizowanych relacjach są rzędu kilkudziesięciu minut, więc minutowa
+ziarnistość jest wystarczająca. Symulacja zdarzeń dyskretnych ze stałym krokiem
+jest standardowym podejściem w analizie systemów kolejowych
+\cite{LawSim2015,NashHuerlimann2004}.
+
+\subsection{Wyprowadzenie planowego czasu przejazdu}
+
+Każdy pociąg ma przypisany \emph{planowy czas przejazdu} $\Tc$ (pole
+\code{anticipated\_travel\_time}), będący czasem, w jakim pokonałby całą trasę
+przy braku zakłóceń, jadąc na każdym szlaku z prędkością maksymalną. Wielkość ta
+jest punktem odniesienia: opóźnienie całkowite definiuje się jako nadwyżkę
+zrealizowanego czasu nad $\Tc$. Wyprowadźmy jej postać zamkniętą.
+
+Rozważmy trasę $R=(e_1,\dots,e_m)$. Czas przejazdu pojedynczego szlaku $e_i$ z
+prędkością $\vmax(e_i)$ [km/h] wynosi $\mathrm{len}(e_i)/\vmax(e_i)$ godzin,
+czyli po przeliczeniu na minuty
+\[
+  t_i \;=\; \frac{\mathrm{len}(e_i)}{\vmax(e_i)}\cdot 60 \quad[\text{min}].
+\]
+Sumaryczny czas jednego przejazdu w jedną stronę to $\sum_{i=1}^m t_i$. Pociąg z
+$b$ nawrotami pokonuje trasę $(b+1)$ razy (pierwszy przejazd plus $b$ powrotów),
+zatem łączny czas przed zaokrągleniem wynosi $(b+1)\sum_i t_i$. Ponieważ
+symulacja operuje na całych minutach, czas planowy zaokrągla się w górę
+sufitowo. Otrzymujemy:
+
+\begin{equation}\label{eq:tc}
+  \boxed{\;\Tc \;=\; \ceil{\;\Bigl(\sum_{i=1}^{m}
+  \frac{\mathrm{len}(e_i)}{\vmax(e_i)}\cdot 60\Bigr)\,(b+1)\;}\;}
+\end{equation}
+
+Wzór \eqref{eq:tc} jest jedynym miejscem, w którym geometria sieci wpływa na
+miarę odniesienia opóźnienia. Zaokrąglenie w górę jest konserwatywne — przyjmuje
+najbliższą pełną minutę nie krótszą niż czas idealny — i jest spójne z konwencją
+zaokrąglania wielkości opóźnień opisaną w \Cref{sec:model-opoznienia}.
+
+\begin{przyklad}[Obliczenie $\Tc$ dla relacji WRO--WALB]\label{ex:tc-walb}
+Niech trasa składa się z dwóch szlaków: WRO--SWI o długości $40$ km i
+$\vmax=120$ oraz SWI--WALB o długości $24$ km i $\vmax=80$, bez nawrotów
+($b=0$). Wówczas
+\[
+  t_1 = \frac{40}{120}\cdot 60 = 20\text{ min}, \qquad
+  t_2 = \frac{24}{80}\cdot 60 = 18\text{ min},
+\]
+skąd $\Tc = \ceil{(20+18)\cdot 1} = 38$ min. Gdyby ten sam pociąg wykonywał
+jeden nawrót ($b=1$), otrzymalibyśmy $\Tc=\ceil{38\cdot 2}=76$ min.
+\end{przyklad}
+
+\section{Kinematyka i model ruchu pociągu}\label{sec:model-kinematyka}
+
+\subsection{Cykl życia i krok ruchu}
+
+Pociąg w trakcie biegu przechodzi przez stany cyklu życia: \code{NotStarted}
+(przed wprowadzeniem do ruchu), \code{Running} (w ruchu), \code{Finished}
+(dotarł do celu) oraz \code{Cancelled} (odwołany). Przejścia między tymi stanami
+opisuje \Cref{fig:stany-tikz}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=2.6cm and 3.0cm,
+  state/.style={rectangle, rounded corners, draw, thick, minimum width=2.3cm,
+    minimum height=0.9cm, font=\small},
+  every edge/.style={draw, thick, ->, >=stealth},
+  lbl/.style={font=\scriptsize}
+]
+  \node[state] (NS) {NotStarted};
+  \node[state, right=of NS] (RUN) {Running};
+  \node[state, above right=1.2cm and 2.4cm of RUN] (FIN) {Finished};
+  \node[state, below right=1.2cm and 2.4cm of RUN] (CAN) {Cancelled};
+
+  \path (NS) edge node[lbl, above] {$f=f_0$} (RUN);
+  \path (RUN) edge node[lbl, above left] {dojście do celu} (FIN);
+  \path (RUN) edge node[lbl, below left] {$\WYP > 500$} (CAN);
+  \path (RUN) edge[loop above] node[lbl] {ruch / czekanie} (RUN);
+\end{tikzpicture}
+\caption{Diagram stanów pociągu. Wprowadzenie do ruchu następuje w ticku
+$f=f_0$; w stanie \code{Running} pociąg na przemian jedzie lub odczekuje
+opóźnienie; przekroczenie progu opóźnienia całkowitego prowadzi do anulowania.}
+\label{fig:stany-tikz}
+\end{figure}
+
+Pociąg w stanie \code{Running}, który nie odczekuje opóźnienia, przesuwa się w
+każdym ticku o stały dystans wyznaczony z prędkości maksymalnej bieżącego
+szlaku. Ponieważ tick trwa minutę, krok wynosi
+\begin{equation}\label{eq:krok}
+  \Delta s \;=\; \frac{\vmax(e_{\text{bież.}})}{60}\quad[\text{km/min}],
+\end{equation}
+a przebyta wzdłuż szlaku droga rośnie: $s \leftarrow s + \Delta s$ (pole
+\code{progress\_km}). Gdy $s$ osiągnie $\mathrm{len}(e_i)$, pociąg przechodzi na
+następny szlak $e_{i+1}$ z przeniesieniem nadwyżki $s-\mathrm{len}(e_i)$ (zmienna
+\code{carry} w \code{move\_train}), aktualizując prędkość do
+$\vmax(e_{i+1})$. Konstrukcja ta zachowuje ciągłość ruchu na granicy szlaków:
+nawet przy zmianie prędkości pociąg nie „gubi" przebytego dystansu.
+
+\subsection{Interpolacja położenia}
+
+Położenie pociągu na płaszczyźnie wyznacza się przez interpolację liniową wzdłuż
+bieżącego szlaku. Niech $\mathbf{p}_{\text{we}}$ i $\mathbf{p}_{\text{wy}}$
+oznaczają położenia stacji wjazdu i wyjazdu szlaku, a
+$\phi = s/\mathrm{len}(e)\in[0,1]$ — ułamek przebytej drogi. Wtedy
+\begin{equation}\label{eq:lerp}
+  \mathbf{p} \;=\; \mathbf{p}_{\text{we}} + \phi\,
+  \bigl(\mathbf{p}_{\text{wy}} - \mathbf{p}_{\text{we}}\bigr),
+\end{equation}
+co w kodzie realizuje \code{Vec2::lerp} (metoda \code{update\_pos}). Warto
+podkreślić, że renderer interpoluje dodatkowo \emph{między} dwoma kolejnymi
+położeniami ticku $\mathbf{p}_{\text{prev}}$ i $\mathbf{p}$ (przez
+\code{SimClock}), aby uzyskać płynny ruch wizualny; ta interpolacja czasowa nie
+wpływa na stan symulacji i służy wyłącznie prezentacji.
+
+\subsection{Czekanie, opóźnienie całkowite i reguły końcowe}
+
+Stan istnienia pociągu mierzy licznik \code{frames\_of\_existence}, oznaczany
+$\WYP$, inkrementowany o jeden w \emph{każdym} ticku, w którym pociąg biegnie —
+także wtedy, gdy stoi, odczekując opóźnienie. Mechanizm oczekiwania jest prosty:
+jeżeli zakumulowane opóźnienie $d$ (pole \code{current\_delay}) jest dodatnie, to
+\[
+  d \leftarrow d-1,\qquad \mathbf{p}\leftarrow\mathbf{p}\;(\text{bez ruchu}),
+\]
+a pociąg rusza dopiero, gdy $d=0$. Każda minuta postoju zwiększa zatem $\WYP$ bez
+przyrostu drogi, co przekłada się na opóźnienie. Definiujemy:
+
+\begin{definicja}[Opóźnienie całkowite]\label{def:opoznienie}
+\emph{Opóźnieniem całkowitym} pociągu nazywamy nadwyżkę czasu istnienia nad
+planowym czasem przejazdu:
+\begin{equation}\label{eq:total-delay}
+  D \;=\; \WYP - \Tc.
+\end{equation}
+\end{definicja}
+
+Wartość $D$ jest udostępniana przez \code{Train::total\_delay} jako
+\code{frames\_of\_existence - anticipated\_travel\_time}. Dla pociągu, który
+przejechał trasę bez ani jednej minuty postoju, $\WYP=\Tc$ i $D=0$; każda minuta
+oczekiwania zwiększa $D$ o jeden.
+
+Z opóźnieniem całkowitym wiążą się dwie reguły progowe. Pierwsza to
+\emph{anulowanie}: jeżeli w trakcie biegu opóźnienie przekroczy próg
+$D_{\max}$ (parametr \code{cancel\_delay\_threshold}, domyślnie $500$ min),
+pociąg zostaje odwołany (stan \code{Cancelled}):
+\begin{equation}\label{eq:cancel}
+  \WYP - \Tc > D_{\max} \;\Longrightarrow\; \text{anulowanie}.
+\end{equation}
+Próg $500$ min odpowiada sytuacji, w której pociąg jest tak opóźniony, że jego
+realizacja traci sens ruchowy; w sprawozdawczości takie kursy traktuje się jak
+odwołane \cite{UTK2023}. Druga reguła, zwana dalej \emph{regułą UTK}, dotyczy
+agregacji statystyk: opóźnienia mniejsze niż próg istotności $D_{\min}$
+(parametr \code{min\_stat\_delay}, domyślnie $5$ min) są rejestrowane jako
+zdarzenia, lecz \emph{wykluczane z agregatów} (średniej, histogramu, percentyli):
+\begin{equation}\label{eq:utk}
+  D \ge D_{\min} \;\Longleftrightarrow\; D \text{ wlicza się do statystyk istotnych}.
+\end{equation}
+Reguła ta odwzorowuje klasyfikację stosowaną przez Urząd Transportu Kolejowego,
+w której opóźnienia poniżej kilku minut uznaje się za nieistotne dla oceny
+punktualności \cite{UTK2023}.
+
+\section{Data-driven model opóźnień}\label{sec:model-opoznienia}
+
+Jądrem pracy jest model opóźnień zdefiniowany \emph{danymi}, nie kodem. W
+oryginalnym prototypie (Java, 2023) każdy typ opóźnienia był osobną, ręcznie
+napisaną podklasą; tutaj typ opóźnienia jest serializowalną strukturą danych,
+rozłożoną na cztery niezależne osie: \emph{wyzwalanie} (kiedy i jak często
+opóźnienie powstaje), \emph{wielkość} (ile minut), \emph{propagację} (jak
+kaskaduje na kolejne pociągi) oraz opcjonalny \emph{reżim} (epizodyczna
+korelacja zakłóceń, np. pogoda). Rozdzielenie tych osi pozwala kalibrować model
+oddzielnie dla zapadalności i wielkości incydentów — co odpowiada praktyce
+kalibracji parametrów zakłóceń \cite{Cui2016calibration,Medeossi2011}.
+
+\subsection{Wyzwalanie jako proces stochastyczny}\label{sec:wyzwalanie}
+
+Wyzwalanie opisuje specyfikacja \code{TriggerSpec} w czterech wariantach. Dwa z
+nich (\code{Bernoulli}, \code{Poisson}) są \emph{globalne} — jeden rzut na
+tick dla całej sieci, odwzorowujący zachowanie oryginału. Dwa pozostałe
+(\code{PerTrainMinute}, \code{PerTrackKmMinute}) to \emph{hazardy
+ekspozycyjne}, w których zapadalność skaluje się z wielkością sieci. We
+wszystkich przypadkach pociąg może zostać dotknięty tylko wtedy, gdy jest
+\emph{uprawniony}, tzn. biegnie i nie odczekuje już innego opóźnienia:
+\begin{equation}\label{eq:uprawniony}
+  \text{uprawniony}(\tau) \;\Longleftrightarrow\;
+  \bigl(\text{stan}(\tau)=\code{Running}\bigr)\wedge\bigl(d(\tau)=0\bigr).
+\end{equation}
+
+\paragraph{Wyzwalanie globalne Bernoulliego.}
+Wariant $\Bernoulli\{p_{\min},p_{\max},r\}$ wykonuje na każdym ticku pojedynczą
+próbę Bernoulliego z prawdopodobieństwem
+\begin{equation}\label{eq:bernoulli-p}
+  p \;=\; \frac{p_{\min}}{r},\qquad r>0,
+\end{equation}
+gdzie domyślnie $r=10$. Postać \eqref{eq:bernoulli-p} jest wiernym
+odwzorowaniem warunku oryginału Javy
+$\code{Math.random()} < p_{\min}/r$. Jeżeli próba wypadnie pomyślnie, losuje
+się \emph{jednostajnie} jeden uprawniony pociąg (metoda
+\code{pick\_eligible\_train}, jedno losowanie z zakresu
+$\{0,\dots,n-1\}$). Wariant \code{Poisson}$\{\lambda\}$ w obecnej implementacji
+używa $p=\lambda$ jako prawdopodobieństwa pojedynczego rzutu na tick; jest to
+uproszczenie wobec pełnego procesu Poissona (które opisano uczciwie jako
+ograniczenie w \Cref{ch:dyskusja}), uzasadnione tym, że dla małych $\lambda$
+prawdopodobieństwo co najmniej jednego zdarzenia w jednostce czasu wynosi
+$1-e^{-\lambda}\approx\lambda$.
+
+\paragraph{Hazard ekspozycyjny.}
+Warianty ekspozycyjne wynikają z założenia, że incydenty napływają jako proces
+Poissona o intensywności proporcjonalnej do \emph{ekspozycji} pociągu — czasu
+biegu lub przejechanych kilometrów. Jest to klasyczny model niezawodnościowy
+\cite{Ross2014}: liczba zdarzeń w przedziale o ekspozycji $x$ ma rozkład
+Poissona o średniej $\rho x$, gdzie $\rho$ jest \emph{intensywnością hazardu}
+(zdarzenia na jednostkę ekspozycji). Wyprowadźmy stąd prawdopodobieństwo co
+najmniej jednego zdarzenia w pojedynczym ticku.
+
+\begin{twierdzenie}[Prawdopodobieństwo wyzwolenia z ekspozycji]\label{thm:hazard}
+Załóżmy, że dla danego pociągu zdarzenia inicjujące opóźnienie typu $k$ tworzą
+proces Poissona o intensywności $\rho$ na jednostkę ekspozycji. Niech $x$ będzie
+ekspozycją zgromadzoną w jednym ticku. Wówczas prawdopodobieństwo, że w tym ticku
+wystąpi \emph{co najmniej jedno} zdarzenie, wynosi
+\begin{equation}\label{eq:hazard-general}
+  p \;=\; 1 - e^{-\rho x}.
+\end{equation}
+W szczególności:
+\begin{itemize}
+  \item dla wyzwalania per pociągo-minutę ($x=1$ minuta, $\rho=r$):
+    $\;p = 1 - e^{-r}$;
+  \item dla wyzwalania per pociągo-km-minutę ($x=\mathrm{len}$ km na minutę,
+    $\rho=r$): $\;p = 1 - e^{-r\,\mathrm{len}}$.
+\end{itemize}
+\end{twierdzenie}
+
+\begin{proof}
+Niech $N$ oznacza liczbę zdarzeń w ticku. Z założenia $N\sim\Poisson(\rho x)$,
+zatem $\Pr(N=n) = e^{-\rho x}(\rho x)^n/n!$. Prawdopodobieństwo braku zdarzenia
+to $\Pr(N=0) = e^{-\rho x}$, skąd $p = \Pr(N\ge 1) = 1 - \Pr(N=0) = 1 - e^{-\rho x}$.
+Podstawienie $x=1,\rho=r$ daje wariant per pociągo-minutę, a $x=\mathrm{len}$,
+$\rho=r$ — wariant per pociągo-km-minutę.
+\end{proof}
+
+Wzór \eqref{eq:hazard-general} ma istotną zaletę względem modelu globalnego:
+\emph{zapadalność skaluje się z siecią}. W modelu globalnym jedno zdarzenie na
+tick dotyczy całej sieci niezależnie od liczby pociągów; w modelu
+ekspozycyjnym każdy uprawniony pociąg jest niezależnym źródłem ryzyka, więc
+oczekiwana liczba zdarzeń rośnie z natężeniem ruchu i z liczbą przejechanych
+kilometrów.
+
+\begin{lemat}[Skalowanie zapadalności]\label{lem:skalowanie}
+Niech w danym ticku biegnie $n$ uprawnionych pociągów, każdy z hazardem
+\eqref{eq:hazard-general} przy małej ekspozycji ($\rho x\ll 1$). Oczekiwana
+liczba zdarzeń w ticku wynosi
+\[
+  \E[\,\#\text{zdarzeń}\,] = \sum_{j=1}^{n}\bigl(1 - e^{-\rho x_j}\bigr)
+  \;\approx\; \rho\sum_{j=1}^{n} x_j,
+\]
+czyli rośnie liniowo z całkowitą ekspozycją sieci $\sum_j x_j$ (łączny czas
+biegu lub łączne pociągo-kilometry).
+\end{lemat}
+
+\begin{proof}
+Z liniowości wartości oczekiwanej $\E[\#] = \sum_j \Pr(\text{zdarzenie}_j)
+= \sum_j (1-e^{-\rho x_j})$. Rozwinięcie $1-e^{-u}=u-u^2/2+O(u^3)$ dla małego
+$u=\rho x_j$ daje przybliżenie liniowe $\rho\sum_j x_j$.
+\end{proof}
+
+\Cref{lem:skalowanie} pokazuje, że model ekspozycyjny wyraża niezawodność w
+sposób zgodny z praktyką kolejową, gdzie wskaźniki incydentów podaje się jako
+zdarzenia na pociągo-godzinę lub na milion pociągo-kilometrów
+\cite{HansenPachl2014}. Jest to jakościowa różnica wobec oryginału Javy, w
+którym hazard był globalny i niezależny od skali ruchu.
+
+\Cref{tab:trigger} zestawia warianty wyzwalania.
+
+\begin{table}[t]
+\centering
+\caption{Warianty wyzwalania \code{TriggerSpec} i ich prawdopodobieństwa.
+$r$ — intensywność (zdarzenia na jednostkę ekspozycji), $\mathrm{len}$ —
+długość bieżącego szlaku [km], $\mathrm{mult}$ — mnożnik hazardu z reżimu
+(\Cref{sec:rezim}).}
+\label{tab:trigger}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Wariant & Zasięg & Prawdopodobieństwo & Ekspozycja \\
+\midrule
+\code{Bernoulli}$\{p_{\min},r\}$ & globalny & $p=(p_{\min}/r)\cdot\mathrm{mult}$ & --- \\
+\code{Poisson}$\{\lambda\}$ & globalny & $p=\lambda\cdot\mathrm{mult}$ & --- \\
+\code{PerTrainMinute}$\{r\}$ & per pociąg & $p=1-e^{-r\cdot\mathrm{mult}}$ & pociągo-minuta \\
+\code{PerTrackKmMinute}$\{r\}$ & per pociąg & $p=1-e^{-r\cdot\mathrm{mult}\cdot\mathrm{len}}$ & pociągo-km-minuta \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Rozkłady wielkości opóźnień}\label{sec:rozklady}
+
+Wielkość pojedynczego incydentu jest zmienną losową. Rzeczywiste czasy trwania
+zakłóceń mają charakter ciężkoogonowy: nieliczne, długie incydenty odpowiadają
+za większość utraconego czasu \cite{BriggsBeck2007,Yuan2006}. Z tego powodu
+DDS udostępnia rodzinę nieujemnych rozkładów (\code{Distribution}), z których
+losuje się wielkość; każdy rozkład dostarcza zarówno metodę próbkowania
+(\code{sample}), jak i \emph{postać zamkniętą średniej} (\code{mean}), używaną w
+podglądach deterministycznych. Próbki są obcinane do wartości nieujemnych
+($v\mapsto\max(v,0)$), ponieważ opóźnienie ujemne nie ma interpretacji.
+\Cref{tab:dist} zestawia rodzinę rozkładów wraz z gęstościami i średnimi.
+
+\begin{table}[t]
+\centering
+\caption{Rodzina rozkładów wielkości opóźnień. Gęstości dla nośnika
+$x\ge 0$; $\Gamma(\cdot)$ — funkcja gamma Eulera, liczona w kodzie przez
+\code{libm::tgamma}.}
+\label{tab:dist}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Rozkład & Parametry & Gęstość $f(x)$ & Średnia $\E[X]$ \\
+\midrule
+$\mathrm{Const}(v)$ & $v$ & $\delta(x-v)$ & $v$ \\[2pt]
+$\Uniform(a,b)$ & $a<b$ & $\dfrac{1}{b-a}$ na $[a,b]$ & $\dfrac{a+b}{2}$ \\[6pt]
+$\Exponential(\mu)$ & $\mu$ & $\dfrac{1}{\mu}e^{-x/\mu}$ & $\mu$ \\[6pt]
+$\Lognormal(\mu,\sigma)$ & $\mu,\sigma$ &
+  $\dfrac{1}{x\sigma\sqrt{2\pi}}\,e^{-\frac{(\ln x-\mu)^2}{2\sigma^2}}$ &
+  $e^{\mu+\sigma^2/2}$ \\[6pt]
+$\Gammadist(k,\theta)$ & $k,\theta$ &
+  $\dfrac{x^{k-1}e^{-x/\theta}}{\theta^k\,\Gamma(k)}$ & $k\theta$ \\[6pt]
+$\Weibull(k,\lambda)$ & $k,\lambda$ &
+  $\dfrac{k}{\lambda}\Bigl(\dfrac{x}{\lambda}\Bigr)^{k-1}
+  e^{-(x/\lambda)^k}$ & $\lambda\,\Gamma\!\bigl(1+\tfrac{1}{k}\bigr)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Dwie postaci średniej wymagają wyprowadzenia, gdyż nie są oczywiste; pozostałe
+są standardowe \cite{JohnsonKotz1994,Ross2014}.
+
+\begin{twierdzenie}[Średnia rozkładu log-normalnego]\label{thm:lognormal}
+Jeżeli $X=e^{Y}$, gdzie $Y\sim N(\mu,\sigma^2)$, to $\E[X]=e^{\mu+\sigma^2/2}$.
+\end{twierdzenie}
+
+\begin{proof}
+Wartość oczekiwana $\E[X]=\E[e^Y]$ jest funkcją tworzącą momenty zmiennej
+normalnej w punkcie $1$. Z definicji
+\[
+  \E[e^{Y}] = \int_{-\infty}^{\infty} e^{y}\,
+  \frac{1}{\sigma\sqrt{2\pi}}\,e^{-\frac{(y-\mu)^2}{2\sigma^2}}\,dy.
+\]
+Łącząc wykładniki i uzupełniając kwadrat,
+\[
+  y - \frac{(y-\mu)^2}{2\sigma^2}
+  = -\frac{1}{2\sigma^2}\bigl(y-(\mu+\sigma^2)\bigr)^2 + \mu + \frac{\sigma^2}{2}.
+\]
+Pozostała całka jest całką gęstości $N(\mu+\sigma^2,\sigma^2)$ równą jeden, skąd
+$\E[X]=e^{\mu+\sigma^2/2}$.
+\end{proof}
+
+\begin{twierdzenie}[Średnia rozkładu Weibulla]\label{thm:weibull}
+Dla $X\sim\Weibull(k,\lambda)$ o gęstości jak w \Cref{tab:dist} zachodzi
+$\E[X]=\lambda\,\Gamma(1+1/k)$.
+\end{twierdzenie}
+
+\begin{proof}
+Z definicji $\E[X]=\int_0^\infty x\,\frac{k}{\lambda}(x/\lambda)^{k-1}
+e^{-(x/\lambda)^k}\,dx$. Podstawmy $u=(x/\lambda)^k$, skąd
+$x=\lambda u^{1/k}$ oraz $du=\frac{k}{\lambda}(x/\lambda)^{k-1}\,dx$. Całka
+przechodzi w
+\[
+  \E[X] = \lambda\int_0^\infty u^{1/k}\,e^{-u}\,du
+  = \lambda\,\Gamma\!\Bigl(1+\frac{1}{k}\Bigr),
+\]
+gdzie skorzystano z definicji $\Gamma(z)=\int_0^\infty u^{z-1}e^{-u}\,du$ przy
+$z=1+1/k$.
+\end{proof}
+
+W implementacji próbkowanie deleguje się do biblioteki \code{rand\_distr}
+(rozkłady wykładniczy, log-normalny, gamma, Weibull) oraz do bezpośredniego
+losowania jednostajnego dla \code{Uniform}; wartość $\Gamma(1+1/k)$ w średniej
+Weibulla liczy \code{libm::tgamma}. Test jednostkowy \code{means\_match\_closed\_form}
+weryfikuje zgodność empirycznej średniej z $200\,000$ próbek z postacią zamkniętą
+w granicach $5\%$ — co potwierdza poprawność wyprowadzeń
+\Cref{thm:lognormal,thm:weibull}.
+
+\begin{przyklad}[Średnia log-normalnej dla typu AL]\label{ex:lognormal-al}
+Typ AL (awaria lokomotywy) w scenariuszu stochastycznym losuje wielkość z
+$\Lognormal(\mu=3{,}4,\,\sigma=0{,}6)$. Z \Cref{thm:lognormal} średnia wynosi
+\[
+  \E[X] = e^{3{,}4 + 0{,}6^2/2} = e^{3{,}4+0{,}18} = e^{3{,}58}
+  \approx 35{,}9\text{ min},
+\]
+co uzasadnia przybliżenie „$\approx 36$ min" podane w specyfikacji scenariusza.
+Mediana tego rozkładu, $e^{\mu}=e^{3{,}4}\approx 30$ min, jest zauważalnie
+mniejsza od średniej — to typowy objaw prawostronnej skośności i ciężkiego ogona.
+\end{przyklad}
+
+\subsection{Formuła wielkości \texttt{DelayFormula}}\label{sec:formula}
+
+Wielkość opóźnienia nie jest liczbą, lecz wyrażeniem w \emph{zamkniętej
+gramatyce} \code{DelayFormula}, ewaluowanym względem pary
+$(\Tc,\delta)$, gdzie $\delta$ to dwutorowość bieżącego szlaku. Gramatyka jest
+celowo zamknięta (skończona enumeracja, nie interpreter wyrażeń), aby umożliwić
+serializację, walidację i prezentację w formularzu edytora bez ryzyka
+wykonywania dowolnego kodu. Każdy konstruktor ma dwie semantyki: deterministyczną
+\code{mean} (do podglądu) i losową \code{sample} (do silnika). \Cref{tab:formula}
+podaje ich definicje.
+
+\begin{table}[t]
+\centering
+\caption{Konstruktory \code{DelayFormula} oraz ich semantyki \code{mean}
+i \code{sample} przy danych $(\Tc,\delta)$. $D$ oznacza rozkład z
+\Cref{tab:dist}.}
+\label{tab:formula}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Konstruktor & $\mathrm{mean}(\Tc,\delta)$ & $\mathrm{sample}(\Tc,\delta,\text{rng})$ \\
+\midrule
+$\mathrm{Const}(v)$ & $v$ & $v$ \\
+$\mathrm{FracOfTc}(c)$ & $c\,\Tc$ & $c\,\Tc$ \\
+$\mathrm{DoubleIfSingleTrack}(g)$ & $g$ jeśli $\delta=1$, inaczej $2g$ &
+  $g$ jeśli $\delta=1$, inaczej $2g$ \\
+$\mathrm{Scale}(a,g)$ & $a\cdot g$ & $a\cdot g$ \\
+$\mathrm{Sample}(D)$ & $\E[D]$ & próbka $D$ \\
+$\mathrm{SampleTimesTc}(D)$ & $\E[D]\cdot\Tc$ & (próbka $D$)$\cdot\Tc$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Konstruktory \code{Sample} i \code{SampleTimesTc} czynią wielkość zmienną losową:
+to one przekształcają model z deterministycznego w stochastyczny i stanowią
+podstawę analizy rozkładowej (ciężki ogon, P95/P99)
+\cite{BriggsBeck2007,Yuan2006}. Pozostałe konstruktory są deterministyczne
+($\mathrm{sample}=\mathrm{mean}$) i służą bądź parytetowi z oryginałem
+(\code{Const}, \code{FracOfTc}), bądź modelowaniu efektu jednotorówki
+(\code{DoubleIfSingleTrack}): na szlaku jednotorowym ($\delta=0$) incydent
+podwaja swój skutek, ponieważ brak drugiego toru uniemożliwia objazd i wymusza
+oczekiwanie na zwolnienie odcinka \cite{Pachl2021,HansenPachl2014}.
+
+\subsection{Wielkość opóźnienia pojazdu dotkniętego}\label{sec:impact}
+
+Opóźnienie pojazdu bezpośrednio dotkniętego (indeks $i=0$ w kaskadzie) wyznacza
+specyfikacja \code{ImpactSpec}, składająca się z formuły bazowej i trybu
+zaokrąglenia. Niech $\beta$ oznacza wartość bazową (w minutach, przed
+zaokrągleniem):
+\begin{align}
+  \beta_{\text{mean}}  &= \mathrm{base.mean}(\Tc,\delta) && \text{(podgląd)},
+    \label{eq:base-mean}\\
+  \beta_{\text{sample}} &= \mathrm{base.sample}(\Tc,\delta,\text{rng}) && \text{(silnik)}.
+    \label{eq:base-sample}
+\end{align}
+W silniku wartość $\beta_{\text{sample}}$ jest losowana \emph{dokładnie raz} na
+zdarzenie (metoda \code{base\_raw\_sampled}); ta sama próbka napędza całą
+kaskadę. Opóźnienie pojazdu dotkniętego jest zaokrągleniem tej wartości:
+\begin{equation}\label{eq:affected}
+  d_0 \;=\; \mathrm{round}(\beta_{\text{sample}}),
+\end{equation}
+gdzie $\mathrm{round}\in\{\,\code{Ceil},\code{IntDiv},\code{Truncate}\,\}$
+odpowiada $\ceil{\cdot}$ (sufit), $\floor{\cdot}$ (podłoga, czyli javowe
+dzielenie całkowite) oraz obcięciu ku zeru. Domyślnym trybem jest sufit, zgodnie
+z regułą „zaokrąglane w górę" z karty zależności czasowych; tryb \code{IntDiv}
+służy odwzorowaniu javowego $\Tc/6$ dla typu ZWA, a \code{Truncate} bywa
+przydatny dla formuł skalujących. Wybór konkretnego trybu zaokrąglenia ma
+znaczenie dla małych wartości: dla $\beta=16{,}66$ sufit daje $17$, podłoga
+$16$, obcięcie $16$.
+
+\subsection{Propagacja kaskadowa}\label{sec:propagacja}
+
+Opóźnienie pojazdu dotkniętego rozprzestrzenia się na pociągi jadące za nim po
+tym samym szlaku — to zjawisko opóźnień wtórnych (\emph{knock-on delays}),
+fundamentalne dla modelowania niezawodności sieci
+\cite{YuanHansen2007,Goverde2010,Higgins1998}. W DDS opisuje je specyfikacja
+\code{PropagationSpec} jako ciąg \emph{etapów}.
+
+\begin{definicja}[Specyfikacja propagacji]\label{def:propagacja}
+\emph{Specyfikacją propagacji} nazywamy skończony ciąg etapów
+$\bigl((u_1,g_1),\dots,(u_L,g_L)\bigr)$, gdzie $u_1<u_2<\dots<u_L$ to
+nieujemne progi indeksów (pola \code{until}), a każda $g_j$ jest \emph{formułą
+etapu} z dwóch wariantów:
+\[
+  g_j\in\{\,\mathrm{FracOfImpact}(v):\, \beta\mapsto v\beta,\quad
+  \mathrm{Const}(v):\, \beta\mapsto v\,\}.
+\]
+\emph{Zasięgiem} propagacji nazywamy $U=u_L$ (metoda \code{last\_until}).
+\end{definicja}
+
+Rozważmy zdarzenie dotykające pociągu o indeksie $\mathrm{idx}$ w liście
+\code{on\_track} bieżącego szlaku (ta lista zawiera pociągi w \emph{kolejności
+rejestracji}). Niech $n$ będzie długością tej listy. Kaskada obejmuje pociągi o
+indeksach $\mathrm{idx},\mathrm{idx}+1,\dots$, którym przypisuje się lokalny
+indeks naśladowcy $i=0,1,2,\dots$, ograniczony do
+$i\le\min(n-\mathrm{idx}-1,\,U)$. Opóźnienie nakładane na $i$-ty pociąg wynosi:
+\begin{equation}\label{eq:cascade}
+  d_i =
+  \begin{cases}
+    \mathrm{round}(\beta_{\text{sample}}), & i=0,\\[4pt]
+    \mathrm{round}\bigl(g_{j^*(i)}(\beta_{\text{sample}})\bigr), & i\ge 1,
+  \end{cases}
+\end{equation}
+gdzie $j^*(i)$ to indeks pierwszego etapu, którego próg spełnia $i\le u_{j^*}$
+(metoda \code{stage\_for} wybiera pierwszy taki etap; jeśli $i>U$, pociąg jest
+pomijany). Kluczowa własność: wszystkie etapy są ułamkami \emph{tej samej
+próbki} $\beta_{\text{sample}}$, więc kaskada wiernie podąża za wielkością
+pierwotnego opóźnienia — duży incydent powoduje proporcjonalnie duże opóźnienia
+wtórne.
+
+Opóźnienia \emph{akumulują się}: jeśli pociąg już oczekuje, nowe opóźnienie
+dodaje się do bieżącego (\code{current\_delay += d}), z nasyceniem do typu
+bezznakowego. Formalnie, dla każdego dotkniętego pociągu $\tau_i$:
+\begin{equation}\label{eq:accumulate}
+  d(\tau_i) \;\leftarrow\; d(\tau_i) + d_i.
+\end{equation}
+
+\begin{uwaga}[Kolejność rejestracji a geografia]\label{rem:kolejnosc}
+Lista \code{on\_track} odzwierciedla kolejność, w jakiej pociągi
+\emph{zarejestrowały się} na szlaku, a nie ich ścisłe położenie geograficzne na
+nim. W większości scenariuszy pokrywa się to z porządkiem wjazdu, lecz przy
+nawrotach lub mijankach może się rozejść. Jest to znana cecha (\emph{quirk})
+modelu, omówiona w \Cref{ch:dyskusja} jako ograniczenie wierności geograficznej
+propagacji.
+\end{uwaga}
+
+\begin{algorithm}[t]
+\caption{Nałożenie opóźnienia typu $k$ na pociąg dotknięty i jego kaskadę
+(\code{apply\_delay}).}
+\label{alg:apply}
+\begin{algorithmic}[1]
+\Require typ opóźnienia $k$, pociąg dotknięty $\mathrm{hit}$
+\State $e \gets$ bieżący szlak pociągu $\mathrm{hit}$;\; jeśli brak — zakończ
+\State $\text{on} \gets e.\code{on\_track}$;\;\; $\mathrm{idx}\gets$ pozycja $\mathrm{hit}$ w $\text{on}$
+\State $\delta \gets e.\code{double\_track}$;\;\; $\Tc \gets \mathrm{hit}.\code{anticipated\_travel\_time}$
+\State $\beta \gets \code{impact.base\_raw\_sampled}(\Tc,\delta,\text{rng})$
+  \Comment{jedno losowanie}
+\State $U \gets \code{propagation.last\_until}()$
+\For{$(i,\tau)$ w kolejnych pociągach $\text{on}[\mathrm{idx}\,..]$, do $U{+}1$ pozycji}
+  \If{$i=0$}
+    \State $d_i \gets \mathrm{round}(\beta)$
+  \Else
+    \State $s \gets \code{stage\_for}(i)$;\; jeśli brak — kontynuuj
+    \State $d_i \gets \mathrm{round}(s.\code{formula.eval}(\beta))$
+  \EndIf
+  \If{$d_i>0$}
+    \State $\tau.\code{current\_delay} \mathrel{+{=}} d_i$;\;\; zarejestruj zdarzenie $(f,k,\tau,d_i,i)$
+  \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\begin{przyklad}[Deterministyczna kaskada AL, „Przykład nr 2"]\label{ex:al}
+Rozważmy typ AL przy $\Tc=120$ min, w wariancie deterministycznym (formuła bazowa
+$\mathrm{FracOfTc}(0{,}5)$, zaokrąglenie sufitowe). Wówczas
+$\beta = 0{,}5\cdot 120 = 60$, a opóźnienie pojazdu dotkniętego
+$d_0=\ceil{60}=60$ min. Propagacja ma dwa etapy: pierwszy o progu $u_1=3$ i
+formule $\mathrm{FracOfImpact}(0{,}142857)$ (czyli $\approx 1/7$), drugi o progu
+$u_2=6$ i formule $\mathrm{FracOfImpact}(0{,}071428)$ (czyli $\approx 1/14$).
+Stąd dla naśladowców:
+\[
+  d_{1..3} = \ceil{60\cdot 0{,}142857} = \ceil{8{,}571} = 9\text{ min},\qquad
+  d_{4..6} = \ceil{60\cdot 0{,}071428} = \ceil{4{,}286} = 5\text{ min}.
+\]
+Pociągi $k_1,k_2,k_3$ otrzymują po $9$ min, a $k_4,k_5,k_6$ po $5$ min — co
+dokładnie odwzorowuje regułę z karty zależności czasowych oryginału. Test
+jednostkowy \code{al\_readme\_example} w \code{dds-core} potwierdza te wartości:
+\[
+  \ceil{60\cdot 0{,}142857}=9,\qquad \ceil{60\cdot 0{,}071428}=5.
+\]
+\end{przyklad}
+
+\Cref{tab:al-kaskada} podsumowuje kaskadę z \Cref{ex:al}.
+
+\begin{table}[t]
+\centering
+\caption{Kaskada opóźnień typu AL przy $\Tc=120$ min
+(\Cref{ex:al}). Indeks $i$ to lokalny indeks naśladowcy w liście
+\code{on\_track}.}
+\label{tab:al-kaskada}
+\begin{tabular}{@{}cccc@{}}
+\toprule
+Indeks $i$ & Etap & Formuła & Opóźnienie $d_i$ [min] \\
+\midrule
+$0$ & --- (pojazd dotknięty) & $\mathrm{FracOfTc}(0{,}5)$ & $60$ \\
+$1$--$3$ & $u_1=3$ & $0{,}142857\cdot\beta$ & $9$ \\
+$4$--$6$ & $u_2=6$ & $0{,}071428\cdot\beta$ & $5$ \\
+$>6$ & --- & (poza zasięgiem) & $0$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reżim zakłóceń jako proces on/off}\label{sec:rezim}
+
+Założenie niezależności wyzwalań między tickami jest nierealistyczne dla
+zakłóceń korelujących czasowo i przestrzennie, takich jak pogoda: w trakcie
+nawałnicy wiele opóźnień klastruje się sieciowo przez dłuższy czas, zamiast
+napływać jako niezależne rzuty monetą \cite{MeesterMuns2007,BukerSeybold2012}.
+Mechanizm \emph{reżimu} (\code{RegimeSpec}) modeluje to jako epizodyczny proces
+typu on/off — w istocie dwustanowy łańcuch Markowa z czasem trwania stanu
+aktywnego o zadanym rozkładzie.
+
+\begin{definicja}[Reżim zakłóceń]\label{def:rezim}
+\emph{Reżimem} typu opóźnienia nazywamy trójkę
+$(\pi,\,D_{\mathrm{dur}},\,\mu)$, gdzie $\pi$ to prawdopodobieństwo rozpoczęcia
+epizodu w danej minucie (\code{start\_prob\_per\_min}), $D_{\mathrm{dur}}$ —
+rozkład czasu trwania epizodu (\code{duration}), a $\mu$ — \emph{mnożnik hazardu}
+w trakcie epizodu (\code{hazard\_multiplier}). Stan reżimu w ticku $f$ opisuje
+zmienna $\xi_f\in\{\text{off},\text{on}\}$.
+\end{definicja}
+
+Dynamika reżimu (metoda \code{update\_regime}) jest następująca. Jeżeli typ nie
+ma reżimu, mnożnik jest stały i równy $1$ (typ zawsze aktywny, nie konsumuje
+RNG). W przeciwnym razie:
+\begin{itemize}
+  \item gdy epizod jest \emph{aktywny} ($f < f_{\text{end}}$), zwraca się mnożnik
+    $\mathrm{mult}=\mu$;
+  \item gdy epizod jest \emph{nieaktywny}, rzuca się próbę z prawdopodobieństwem
+    $\pi$; przy sukcesie losuje się czas trwania
+    $\Delta\sim D_{\mathrm{dur}}$ (z dolnym ograniczeniem $\Delta\ge 1$),
+    ustawia $f_{\text{end}}=f+\Delta$ i zwraca $\mathrm{mult}=\mu$; przy
+    porażce zwraca $\mathrm{mult}=0$.
+\end{itemize}
+Mnożnik skaluje hazard zgodnie z \Cref{tab:trigger}: globalnie $p\cdot\mathrm{mult}$,
+ekspozycyjnie $p=1-e^{-r\cdot\mathrm{mult}\,[\cdot\,\mathrm{len}]}$. W
+szczególności $\mathrm{mult}=0$ wyłącza wyzwalanie całkowicie, więc typ z reżimem
+\emph{wyzwala wyłącznie podczas epizodu} (mechanizm \emph{gating}). Daje to
+realistyczną korelację: zakłócenia grupują się w czasie i trwają, naprawiając
+założenie niezależności \cite{MeesterMuns2007,BukerSeybold2012}.
+
+\begin{uwaga}[Średni czas trwania epizodu]\label{rem:czas-epizodu}
+W scenariuszu stochastycznym typ ZWA (pogoda) ma reżim z
+$D_{\mathrm{dur}}=\Exponential(\mu=180)$, więc oczekiwany epizod złej pogody
+trwa $180$ min. Przy $\pi=0{,}0015$ na minutę oczekiwany czas do rozpoczęcia
+epizodu wynosi $1/\pi\approx 667$ min, co odpowiada rzadkim, lecz długim
+epizodom — strukturze typowej dla zjawisk pogodowych.
+\end{uwaga}
+
+\section{Pętla silnika i determinizm}\label{sec:model-petla}
+
+\subsection{Kolejność operacji w ticku}
+
+Pojedynczy tick (\code{tick}) wykonuje cztery fazy w stałej kolejności:
+(1) \emph{spawn} — pociągi o $f_0=f$ przechodzą w stan \code{Running} i
+rejestrują się na pierwszym szlaku; (2) \emph{ruch} — każdy biegnący pociąg
+zapisuje $\mathbf{p}_{\text{prev}}$, inkrementuje $\WYP$, sprawdza warunek
+anulowania \eqref{eq:cancel}, po czym jedzie albo odczekuje; (3)
+\emph{opóźnienia} — dla każdego typu w \emph{stałej kolejności} aktualizuje się
+reżim, a jeśli $\mathrm{mult}>0$, obsługuje wyzwalanie (globalne: jeden rzut →
+wybór jednego uprawnionego → \Cref{alg:apply}; ekspozycyjne: rzut per uprawniony
+pociąg → \Cref{alg:apply}); (4) \emph{trajektorie} — jeśli włączone, zapisuje się
+skumulowany dystans biegnących pociągów (na potrzeby wykresu ruchu z
+\Cref{ch:wyniki}). Na końcu $f\leftarrow f+1$. Stała kolejność typów jest
+istotna: gwarantuje deterministyczną konsumpcję strumienia liczb losowych.
+
+\subsection{Reprodukowalność}
+
+DDS jest narzędziem analitycznym, a reprodukowalność wyników jest dla takiego
+narzędzia wymogiem podstawowym \cite{LawSim2015}. Cała losowość przepływa przez
+\emph{jeden} generator \code{StdRng}, seedowany przez
+\code{seed\_from\_u64(seed)}. Generator ten należy do rodziny strumieniowych
+generatorów ChaCha \cite{Bernstein2008chacha,LEcuyer2012rng} — nie używa się
+nigdzie generatora wątkowego ani niezależnego źródła entropii. Wyniki gromadzi się
+w strukturach \code{BTreeMap} o deterministycznym porządku iteracji, dzięki
+czemu wyjścia (CSV, surowe próbki) są bajt-identyczne między przebiegami.
+
+\begin{twierdzenie}[Reprodukowalność]\label{thm:determinizm}
+Niech $\mathcal{S}$ oznacza scenariusz (sieć, pociągi, typy opóźnień), $\sigma$ —
+ziarno generatora, a $M$ — tryb silnika. Dwa przebiegi symulacji uruchomione z
+identyczną krotką $(\mathcal{S},\sigma,M)$ generują identyczny ciąg stanów, a w
+konsekwencji bajt-identyczne wyjścia statystyczne.
+\end{twierdzenie}
+
+\begin{proof}[Szkic dowodu]
+Stan symulacji po $f$ tickach jest deterministyczną funkcją stanu początkowego i
+ciągu liczb losowych wykorzystanych do tej chwili. Stan początkowy zależy
+wyłącznie od $\mathcal{S}$. Generator \code{StdRng} jest deterministyczny: ten
+sam seed $\sigma$ produkuje identyczny strumień liczb. Pętla \code{tick}
+konsumuje ten strumień w ustalonym porządku — fazy w stałej kolejności, typy
+opóźnień iterowane po stałym indeksie, pociągi po deterministycznej kolejności
+\code{slotmap}/\code{BTreeMap} — więc każde losowanie trafia na tę samą liczbę w
+obu przebiegach. Indukcyjnie po $f$: jeśli stany przed tickiem $f$ są równe i
+strumienie zsynchronizowane, to faza spawnu, ruchu i opóźnień wykonuje
+identyczne operacje, dając równe stany po ticku $f$ oraz tę samą pozycję w
+strumieniu. Stąd ciągi stanów są identyczne, a wyjścia — bajt-identyczne.
+\end{proof}
+
+Twierdzenie potwierdzają testy \code{run\_is\_deterministic\_for\_same\_seed}
+oraz \code{stochastic\_run\_is\_deterministic}, które dla tego samego ziarna
+sprawdzają równość liczby zdarzeń i identyczność wektora istotnych opóźnień.
+Determinizm jest też warunkiem koniecznym dla równoległego Monte Carlo
+(\Cref{ch:wyniki}): każdy przebieg dostaje własne ziarno $\sigma_0+j$ i własny
+generator, więc równoległość \code{rayon} nie wprowadza niedeterminizmu.
+
+\section{Statystyki wyjściowe}\label{sec:model-statystyki}
+
+Po zakończeniu przebiegu kolektor statystyk (\code{StatsCollector}) udostępnia
+zestaw miar opisowych, ze szczególnym naciskiem na charakterystykę ogona
+rozkładu opóźnień. Próbą bazową są \emph{istotne opóźnienia}: opóźnienia
+całkowite pociągów w stanie \code{Finished} spełniające regułę UTK
+\eqref{eq:utk}, tj. $D\ge D_{\min}$ (metoda \code{significant\_delays}).
+
+\subsection{Estymator percentyla}
+
+Miary ryzyka ogonowego (P50, P90, P95, P99) wyznacza się jako percentyle
+empiryczne z interpolacją liniową na posortowanej próbie. Niech
+$x_{(0)}\le x_{(1)}\le\dots\le x_{(n-1)}$ będzie uporządkowaną próbą $n$ istotnych
+opóźnień. Dla zadanego $q\in[0,100]$ definiujemy rangę
+\begin{equation}\label{eq:rank}
+  \kappa \;=\; \frac{q}{100}\,(n-1),\qquad
+  \ell=\floor{\kappa},\quad h=\ceil{\kappa},\quad \varphi=\kappa-\ell,
+\end{equation}
+a estymator percentyla jako interpolację liniową między sąsiednimi statystykami
+porządkowymi:
+\begin{equation}\label{eq:percentile}
+  \hat{P}_q \;=\; x_{(\ell)} + \varphi\,\bigl(x_{(h)} - x_{(\ell)}\bigr).
+\end{equation}
+Dla próby pustej przyjmuje się $\hat{P}_q=0$, dla jednoelementowej —
+$\hat{P}_q=x_{(0)}$. Schemat \eqref{eq:rank}--\eqref{eq:percentile} odpowiada
+najczęściej stosowanej konwencji interpolacji percentyli i jest spójny z
+metodyką analizy wyjścia symulacji \cite{LawSim2015,RobertCasella2004}; realizuje
+go funkcja \code{percentile\_sorted}.
+
+\begin{przyklad}[Interpolacja P95]\label{ex:percentyl}
+Niech próba ma $n=4505$ istotnych opóźnień (jak w realnym Monte Carlo z
+\Cref{ch:wyniki}). Dla $q=95$ ranga wynosi
+$\kappa = 0{,}95\cdot 4504 = 4278{,}8$, więc $\ell=4278$, $h=4279$,
+$\varphi=0{,}8$, a $\hat{P}_{95}=x_{(4278)}+0{,}8\,(x_{(4279)}-x_{(4278)})$. W
+przywołanym przebiegu daje to wartość $172$ min.
+\end{przyklad}
+
+\subsection{Pozostałe miary}
+
+Średnie istotne opóźnienie (\code{mean\_significant\_delay}) to średnia
+arytmetyczna próby istotnej:
+\begin{equation}\label{eq:mean}
+  \bar{D} \;=\; \frac{1}{n}\sum_{j=0}^{n-1} x_{(j)},
+\end{equation}
+z konwencją $\bar{D}=0$ dla próby pustej. Kolektor podaje ponadto liczbę pociągów
+\code{Finished} i \code{Cancelled}, histogram opóźnień istotnych kubełkowany co
+zadaną liczbę minut (\code{delay\_histogram}) oraz zliczenia zdarzeń wg kodu typu
+(\code{events\_by\_code}). Zestaw percentyli $\{P_{50},P_{90},P_{95},P_{99}\}$
+wraz z maksimum tworzy profil ryzyka ogonowego, którego empiryczne wartości dla
+scenariusza referencyjnego przedstawiono w \Cref{ch:wyniki}; tam też pokazano, że
+rozkład istotnych opóźnień ma wyraźnie ciężki ogon (funkcja przeżycia w skali
+logarytmicznej, \Cref{ch:wyniki}), zgodnie z przewidywaniami literatury
+\cite{BriggsBeck2007,Yuan2006}.
+
+\section{Podsumowanie modelu}\label{sec:model-podsumowanie}
+
+W rozdziale sformalizowano kompletny model matematyczny DDS. Sieć wprowadzono
+jako graf nieskierowany z atrybutami (\Cref{def:siec}) i warunkiem braku
+izolacji (\Cref{def:spojnosc}). Czas zdyskretyzowano do minutowych ticków, a
+planowy czas przejazdu wyprowadzono wzorem \eqref{eq:tc}. Ruch opisano krokiem
+\eqref{eq:krok} i interpolacją \eqref{eq:lerp}, a opóźnienie całkowite —
+różnicą \eqref{eq:total-delay}. Rdzeń stochastyczny rozłożono na cztery osie:
+wyzwalanie (z wyprowadzeniem hazardu ekspozycyjnego, \Cref{thm:hazard}, i jego
+skalowania, \Cref{lem:skalowanie}), wielkość (rodzina rozkładów z postaciami
+zamkniętymi średnich, \Cref{thm:lognormal,thm:weibull}), propagację kaskadową
+(\Cref{def:propagacja}, \eqref{eq:cascade}) oraz reżim epizodyczny
+(\Cref{def:rezim}). Wykazano determinizm i reprodukowalność
+(\Cref{thm:determinizm}), a na końcu zdefiniowano estymatory statystyczne
+(\eqref{eq:percentile}, \eqref{eq:mean}) stanowiące pomost do analizy wyników w
+\Cref{ch:wyniki}. Sposób, w jaki te konstrukcje przekładają się na strukturę
+crate'ów i typy Rusta, omówiono w \Cref{ch:architektura} i
+\Cref{ch:implementacja}.

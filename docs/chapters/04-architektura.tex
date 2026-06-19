@@ -1,0 +1,642 @@
+\chapter{Architektura systemu}\label{ch:architektura}
+
+W niniejszym rozdziale przedstawiono architekturę oprogramowania symulatora
+\emph{Delay Distribution Simulation} (DDS). Omówiono podział całości na
+współpracujące moduły (\emph{crate'y}) w obrębie przestrzeni roboczej języka
+Rust, zasadę separacji bezgłowego rdzenia obliczeniowego od warstw prezentacji,
+reprezentację modelu danych w pamięci operacyjnej (\emph{runtime}), a także
+rozdzielenie tego modelu od trwałej postaci dyskowej scenariusza. Architektura
+DDS jest bezpośrednią konsekwencją wymagań postawionych w \Cref{ch:wstep} oraz
+modelu formalnego z \Cref{ch:model}: rdzeń musi być deterministyczny,
+reprodukowalny i wolny od zależności wejścia/wyjścia, by ten sam kod mógł
+napędzać zarówno pojedynczą symulację w interaktywnym graficznym interfejsie
+użytkownika, jak i masowe eksperymenty Monte Carlo uruchamiane z wiersza
+poleceń. Szczegóły implementacyjne pętli silnika opisano w
+\Cref{ch:implementacja}; tutaj koncentrujemy się na statycznej strukturze
+systemu, jego granicach i kontraktach między modułami.
+
+\section{Przegląd architektury i podział na crate'y}
+\label{sec:arch-overview}
+
+\subsection{Przestrzeń robocza Cargo}
+
+System DDS zbudowano jako jedną przestrzeń roboczą Cargo (\emph{workspace})
+złożoną z czterech crate'ów. Mechanizm przestrzeni roboczej, opisany w
+podręczniku języka \cite{KlabnikNichols2023}, pozwala na współdzielenie jednego
+pliku blokady zależności (\code{Cargo.lock}), wspólnego profilu kompilacji oraz
+spójnej tablicy wersji zależności (sekcja \code{[workspace.dependencies]}),
+przy jednoczesnym zachowaniu osobnych, niezależnie kompilowalnych jednostek
+kompilacji. Manifest główny przedstawia \Cref{lst:workspace}.
+
+\begin{toml}
+[workspace]
+resolver = "2"
+members = [
+    "crates/dds-core",
+    "crates/dds-scenario",
+    "crates/dds-cli",
+    "crates/dds-app",
+]
+
+[workspace.package]
+version  = "0.1.0"
+edition  = "2021"
+rust-version = "1.80"
+
+[profile.release]
+opt-level = 3
+lto       = "thin"
+\end{toml}
+\captionof{listing}{Manifest przestrzeni roboczej Cargo wymieniający cztery
+crate'y wchodzące w skład systemu DDS oraz wspólny profil wydania.}
+\label{lst:workspace}
+
+Centralizacja deklaracji wersji zależności w \code{[workspace.dependencies]}
+gwarantuje, że wszystkie crate'y używają tej samej wersji bibliotek
+podstawowych — w szczególności \code{serde} (serializacja), \code{rand} w
+wersji~0.8 (generator pseudolosowy), \code{slotmap} (kontenery grafu) oraz
+\code{rand\_distr} (rozkłady prawdopodobieństwa). Spójność wersji generatora
+liczb pseudolosowych jest tu nie tylko kwestią higieny kompilacji, lecz wręcz
+warunkiem poprawności metodologicznej: powtarzalność wyników bit-w-bit, będąca
+wymogiem rzetelnego narzędzia analitycznego \cite{LawSim2015}, opiera się na
+ustalonej semantyce strumienia bitów generatora rodziny ChaCha
+\cite{Bernstein2008chacha,LEcuyer2012rng}, którą zapewnia właśnie zamrożona
+wersja \code{rand}.
+
+\subsection{Cztery crate'y i ich odpowiedzialności}
+
+Podział systemu jest celowy i odpowiada klasycznej zasadzie separacji odpowie\-
+dzialności (\emph{separation of concerns}). Każdy crate ma jasno wyznaczoną
+rolę i minimalny, jawnie zadeklarowany zbiór zależności.
+
+\begin{itemize}
+  \item \textbf{\code{dds-core}} — bezgłowy (\emph{headless}) rdzeń. Zawiera
+    model domenowy (sieć, pociągi, trasy, typy opóźnień), silnik symulacji,
+    rozkłady prawdopodobieństwa, agregację statystyk oraz generator wykresu
+    ruchu z eksportem do formatu SVG. Crate ten \emph{nie ma} żadnych zależności
+    od graficznego interfejsu użytkownika, operacji wejścia/wyjścia na plikach
+    ani wielowątkowości. Jego komentarz dokumentacyjny formułuje to wprost:
+    udostępnia czyste, deterministyczne klocki napędzane albo przez GUI (jedna
+    symulacja), albo przez CLI (wiele symulacji równolegle), przy czym
+    \emph{cała} losowość przepływa przez pojedynczy seedowalny generator
+    \code{StdRng}, tak by trójka \code{(seed, scenariusz, mode)} odtwarzała
+    przebieg bit-w-bit. Zależności: \code{serde}, \code{rand}, \code{rand\_distr},
+    \code{libm}, \code{slotmap}, \code{thiserror}.
+
+  \item \textbf{\code{dds-scenario}} — warstwa formatu pliku. Definiuje
+    obiekty transferu danych (DTO) ze stringowymi identyfikatorami, opisujące
+    trwały, edytowalny przez człowieka kontrakt dyskowy \code{*.dds.toml}
+    (lub JSON). Realizuje wczytywanie i zapis (\code{load}/\code{save}),
+    funkcję \code{build} (DTO~$\rightarrow$~model runtime: rozwiązanie referencji,
+    walidacja, prekompilacja czasów przejazdu) oraz \code{to\_file}
+    (model runtime~$\rightarrow$~DTO). Zależności: \code{dds-core}, \code{serde},
+    \code{serde\_json}, \code{toml}, \code{thiserror}, \code{slotmap}.
+
+  \item \textbf{\code{dds-cli}} — interfejs wiersza poleceń. Dostarcza
+    podkomendy \code{validate}, \code{info}, \code{run}, \code{monte-carlo}
+    oraz \code{graph-svg}, eksport wyników do CSV i równoległe wykonywanie
+    przebiegów Monte Carlo za pomocą biblioteki \code{rayon}. Binarka nosi
+    nazwę \code{dds}. Zależności: \code{dds-core}, \code{dds-scenario},
+    \code{clap}, \code{anyhow}, \code{rayon}, \code{csv}.
+
+  \item \textbf{\code{dds-app}} — aplikacja desktopowa oparta na bibliotece
+    \code{egui}/\code{eframe} \cite{egui}, działającej w trybie natychmiastowym
+    (\emph{immediate mode}). Realizuje interaktywną symulację, edytor map,
+    wykres ruchu pociągów, edytor typów opóźnień oraz wykresy rozkładów.
+    Moduły wewnętrzne: \code{app}, \code{camera}, \code{graph},
+    \code{delay\_editor}, \code{charts}. Zależności: \code{dds-core},
+    \code{dds-scenario}, \code{eframe}, \code{egui}, \code{egui\_plot},
+    \code{rfd}, \code{rand}.
+\end{itemize}
+
+Podsumowanie odpowiedzialności i kluczowych zależności zestawiono w
+\Cref{tab:crates}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Crate'y systemu DDS: odpowiedzialność i kluczowe zależności.}
+  \label{tab:crates}
+  \small
+  \begin{tabular}{@{}lp{5.6cm}p{4.3cm}@{}}
+    \toprule
+    \textbf{Crate} & \textbf{Odpowiedzialność} & \textbf{Kluczowe zależności} \\
+    \midrule
+    \code{dds-core} &
+      Model domenowy, silnik symulacji, rozkłady, statystyki, wykres ruchu +
+      eksport SVG; bezgłowy, deterministyczny &
+      \code{serde}, \code{rand}, \code{rand\_distr}, \code{libm},
+      \code{slotmap}, \code{thiserror} \\
+    \addlinespace
+    \code{dds-scenario} &
+      Format \code{*.dds.toml}/JSON, DTO ze stringowymi ID, walidacja,
+      \code{build}/\code{to\_file} &
+      \code{dds-core}, \code{serde}, \code{serde\_json}, \code{toml},
+      \code{slotmap}, \code{thiserror} \\
+    \addlinespace
+    \code{dds-cli} &
+      Podkomendy \code{validate}/\code{info}/\code{run}/\code{monte-carlo}/%
+      \code{graph-svg}, eksport CSV, równoległość &
+      \code{dds-core}, \code{dds-scenario}, \code{clap}, \code{anyhow},
+      \code{rayon}, \code{csv} \\
+    \addlinespace
+    \code{dds-app} &
+      Aplikacja desktop: symulacja, edytor map, wykres ruchu, edytor typów
+      opóźnień, wykresy rozkładów &
+      \code{dds-core}, \code{dds-scenario}, \code{eframe}, \code{egui},
+      \code{egui\_plot}, \code{rfd} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Zasada separacji: bezgłowy rdzeń, GUI, CLI}
+
+Kluczową decyzją architektoniczną jest ścisłe oddzielenie logiki dziedzinowej
+od warstw prezentacji i wejścia/wyjścia. Rdzeń \code{dds-core} nie wie nic o
+plikach ani o oknach: nie zawiera kodu serializacji do TOML, nie tworzy wątków,
+nie rysuje pikseli. Dzięki temu obie warstwy wyższego poziomu — graficzna
+(\code{dds-app}) i wsadowa (\code{dds-cli}) — napędzają \emph{ten sam}
+zweryfikowany silnik. Pojedyncza symulacja interaktywna w GUI i pojedynczy
+przebieg w pętli Monte Carlo CLI wykonują identyczny kod \code{tick()}; różnią
+się jedynie tym, kto ten kod wywołuje i jak prezentuje wyniki. Eliminuje to
+ryzyko rozjechania się dwóch implementacji tej samej logiki — częstej przyczyny
+trudnych do wykrycia rozbieżności w narzędziach symulacyjnych. Taka warstwowa
+organizacja jest zgodna z dobrą praktyką budowy oprogramowania symulacyjnego
+\cite{LawSim2015} oraz z idiomami modularności języka Rust
+\cite{KlabnikNichols2023}.
+
+Zależności między crate'ami tworzą acykliczny graf skierowany; przedstawia go
+\Cref{fig:crate-deps}. Strzałka oznacza relację „zależy od''. Rdzeń nie zależy
+od niczego w obrębie przestrzeni roboczej; \code{dds-scenario} zależy wyłącznie
+od rdzenia; obie warstwy aplikacyjne zależą od rdzenia i od warstwy scenariusza.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      node distance=10mm and 16mm,
+      crate/.style={draw, rounded corners, minimum width=30mm,
+                    minimum height=10mm, align=center, font=\small},
+      dep/.style={-{Stealth[length=2.4mm]}, thick}]
+    \node[crate, fill=black!4] (core) {\code{dds-core}\\[-1pt]{\scriptsize rdzeń, bez GUI/IO}};
+    \node[crate, fill=black!4, below=of core] (scenario)
+        {\code{dds-scenario}\\[-1pt]{\scriptsize format pliku, build/to\_file}};
+    \node[crate, fill=black!6, below left=of scenario] (cli)
+        {\code{dds-cli}\\[-1pt]{\scriptsize wiersz poleceń}};
+    \node[crate, fill=black!6, below right=of scenario] (app)
+        {\code{dds-app}\\[-1pt]{\scriptsize egui/eframe}};
+
+    \draw[dep] (scenario) -- (core);
+    \draw[dep] (cli) -- (scenario);
+    \draw[dep] (app) -- (scenario);
+    \draw[dep] (cli.north) to[bend left=12] (core.west);
+    \draw[dep] (app.north) to[bend right=12] (core.east);
+  \end{tikzpicture}
+  \caption{Graf zależności crate'ów w przestrzeni roboczej DDS. Rdzeń
+    \code{dds-core} nie zależy od pozostałych modułów; \code{dds-scenario}
+    zależy wyłącznie od rdzenia; warstwy aplikacyjne \code{dds-cli} i
+    \code{dds-app} zależą zarówno od rdzenia, jak i od warstwy scenariusza.}
+  \label{fig:crate-deps}
+\end{figure}
+
+Acykliczność tego grafu nie jest przypadkowa — wymusza ją sam kompilator
+Cargo, który nie dopuszcza cykli zależności między crate'ami przestrzeni
+roboczej. Architektura jest zatem strukturalnie chroniona przed przeciekaniem
+odpowiedzialności prezentacyjnych do rdzenia: nie da się dopisać w
+\code{dds-core} wywołania \code{egui} ani \code{toml}, nie tworząc cyklu,
+który zostałby odrzucony już na etapie kompilacji.
+
+\section{Model danych runtime}
+\label{sec:arch-runtime}
+
+\subsection{Struktury domenowe}
+
+Model dziedzinowy w pamięci operacyjnej zdefiniowano w module \code{dds-core::%
+model}. Tworzą go cztery zasadnicze struktury: \code{Station} (stacja),
+\code{Track} (szlak, czyli krawędź grafu), \code{Network} (sieć) oraz
+\code{Train} (pociąg); trasa (\code{Route}) jest reprezentowana jako ciąg
+identyfikatorów szlaków, \code{Vec<TrackId>}.
+
+\begin{definicja}[Sieć kolejowa runtime]
+\label{def:network}
+Siecią runtime nazywamy graf nieskierowany $G=(V,E)$, w którym zbiór
+wierzchołków $V$ to stacje, a zbiór krawędzi $E$ to szlaki łączące pary stacji.
+W implementacji $V$ i $E$ są przechowywane w dwóch kontenerach
+\code{SlotMap}: \code{stations} oraz \code{tracks}.
+\end{definicja}
+
+Stacja przechowuje nazwę oraz położenie \code{pos: Vec2} — współrzędne na
+płótnie edytora, traktowane jednocześnie jako współrzędne kilometrowe. Szlak
+\code{Track} łączy dwie stacje (\code{a, b: StationId}), niesie prędkość
+maksymalną \vmax{} (\code{v\_max: u32}, w~km/h), znacznik dwutorowości
+(\code{double\_track: bool}) oraz — co istotne dla propagacji opóźnień —
+listę pociągów aktualnie zajmujących szlak:
+\begin{rust}
+pub struct Track {
+    pub a: StationId,
+    pub b: StationId,
+    pub v_max: u32,
+    pub double_track: bool,
+    pub on_track: Vec<TrainId>,
+}
+\end{rust}
+Pole \code{on\_track} jest uporządkowane w \emph{kolejności rejestracji}
+pociągów na szlaku. To uporządkowanie definiuje sekwencję, w jakiej opóźnienie
+kaskaduje na pociągi następujące — mechanizm szczegółowo omówiony w
+\Cref{ch:model}. Znacznik \code{double\_track} rozróżnia linie jedno- i
+dwutorowe; wpływa to na wielkość opóźnień typu WCZ (wypadek z udziałem
+człowieka lub zwierzęcia), które na jednotorówce ulegają podwojeniu, gdyż
+wstrzymują ruch w obu kierunkach. Rozróżnienie to jest zgodne z eksploatacyjnym
+znaczeniem przepustowości linii dwutorowych w analizie następstwa pociągów
+\cite{HansenPachl2014,Pachl2021}.
+
+Struktura \code{Train} rozdziela pola na dwie grupy oddzielone komentarzem:
+niezmienne wejścia scenariuszowe oraz stan mutowany w każdym ticku symulacji.
+Do pierwszej grupy należą: oznaczenie pociągu (\code{designation}), stacja
+początkowa (\code{start}), trasa (\code{route: Vec<TrackId>}), ramka startu
+(\code{start\_frame}) i liczba nawrotów ponad jeden przejazd
+(\code{back\_and\_forth}). Do drugiej — stan cyklu życia (\code{state}: jeden
+z \code{NotStarted}, \code{Running}, \code{Finished}, \code{Cancelled}),
+bieżąca i poprzednia pozycja (\code{pos}, \code{pos\_prev}, do gładkiej
+interpolacji renderu między dyskretnymi krokami symulacji), prędkość bieżącego
+szlaku (\code{v\_max}), czas istnienia w minutach
+(\code{frames\_of\_existence}), planowy czas przejazdu \Tc{}
+(\code{anticipated\_travel\_time}), pozostałe minuty oczekiwania
+(\code{current\_delay}), indeks bieżącego szlaku w trasie
+(\code{track\_iteration}), bieżący szlak (\code{current\_track}), kierunek
+iteracji dla nawrotów (\code{reversor}), stacja wjazdu na bieżący szlak
+(\code{entry\_station}), dystans pokonany na bieżącym szlaku
+(\code{progress\_km}) oraz liczba pozostałych nawrotów (\code{trips\_remaining}).
+
+\begin{uwaga}
+Rozdzielenie pól na niezmienne wejścia i mutowany stan ma znaczenie nie tylko
+porządkowe. Pozwala jednoznacznie wskazać, co wchodzi w skład wejścia
+deterministycznego przebiegu (część scenariuszowa, identyczna dla każdego
+seeda), a co stanowi ewoluującą trajektorię stanu. Para \code{pos\_prev}/%
+\code{pos} obejmuje dokładnie jeden tick, dzięki czemu warstwa renderująca w
+\code{dds-app} może płynnie interpolować ruch pociągu, mimo że sama symulacja
+postępuje skokowo co minutę.
+\end{uwaga}
+
+Całkowite zrealizowane opóźnienie pociągu jest wielkością wyprowadzaną, nie
+przechowywaną: metoda \code{total\_delay} zwraca różnicę
+$\code{frames\_of\_existence} - \Tc$. Konwencja ta — opóźnienie jako nadwyżka
+rzeczywistego czasu istnienia nad czasem planowym — odpowiada operacyjnej
+definicji opóźnienia stosowanej w analizie punktualności
+\cite{Goverde2010,YuanHansen2007}.
+
+\subsection{Reprezentacja grafu: slotmap kontra petgraph}
+
+Sieć przechowuje stacje i szlaki w kontenerach \code{SlotMap} z biblioteki
+\code{slotmap}, a nie w wyspecjalizowanej bibliotece grafowej \code{petgraph}.
+Decyzję tę warto uzasadnić, ponieważ na pierwszy rzut oka graf kolejowy
+zdawałby się naturalnym kandydatem dla \code{petgraph}.
+
+\begin{wniosek}[Wybór slotmap]
+\label{wniosek:slotmap}
+W DDS trasy pociągów są \emph{predefiniowane} jako jawne ciągi szlaków, zadane
+w scenariuszu. Symulacja nigdy nie wyznacza ścieżki w grafie — nie ma
+zapytania „znajdź drogę z~A do~B''. Dlatego cała algorytmika grafowa
+(\emph{pathfinding}, przeszukiwanie, składowe spójności poza prostą kontrolą
+izolacji) jest zbędna. Pozostaje jedynie potrzeba stabilnego, jednoznacznego
+identyfikowania wierzchołków i krawędzi w obecności dodawania i usuwania w
+edytorze map — a to dostarcza \code{slotmap} taniej i prościej niż
+\code{petgraph}.
+\end{wniosek}
+
+Sednem argumentu jest natura identyfikatorów. \code{SlotMap} przydziela klucze
+\emph{generacyjne}: każdy klucz koduje indeks slotu oraz licznik generacji.
+Gdy slot zostaje zwolniony (użytkownik usuwa stację w edytorze) i ponownie
+zajęty przez nowy obiekt, jego generacja rośnie, więc stary klucz staje się
+trwale nieważny i \emph{nigdy} cicho nie wskaże nowej encji. Komentarz modułu
+\code{ids} ujmuje to wprost: użycie kluczy \code{slotmap} (zamiast zwykłych
+indeksów) sprawia, że identyfikator pozostaje ważny i jednoznaczny nawet wtedy,
+gdy użytkownik dodaje i usuwa stacje, szlaki oraz pociągi w edytorze map —
+klucz usuniętego slotu nigdy nie utworzy aliasu z nową encją. Jest to klasyczne
+rozwiązanie problemu „wiszącego indeksu'' (\emph{ABA problem}) w strukturach z
+recyklingiem pamięci.
+
+Identyfikatory zdefiniowano jako trzy odrębne, silnie typowane klucze za pomocą
+makra \code{new\_key\_type!}:
+\begin{rust}
+new_key_type! {
+    pub struct StationId;
+    pub struct TrackId;
+    pub struct TrainId;
+}
+\end{rust}
+Rozdzielenie \code{StationId}, \code{TrackId} i \code{TrainId} na trzy
+\emph{różne} typy oznacza, że system typów języka Rust uniemożliwia pomyłkowe
+użycie identyfikatora stacji tam, gdzie wymagany jest identyfikator szlaku —
+taki błąd nie skompiluje się. Jest to przykład wykorzystania mocnego systemu
+typów do wyeliminowania całej klasy błędów na etapie kompilacji, zgodnie z
+filozofią języka Rust \cite{KlabnikNichols2023}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Porównanie \code{slotmap} i \code{petgraph} w kontekście wymagań DDS.}
+  \label{tab:slotmap-vs-petgraph}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Kryterium} & \textbf{\code{slotmap}} & \textbf{\code{petgraph}} \\
+    \midrule
+    Stabilne ID przy usuwaniu & tak (klucze generacyjne) & częściowo \\
+    Ochrona przed aliasem ABA & tak & nie z indeksami \\
+    Pathfinding / algorytmy grafowe & brak (zbędne) & bogaty zestaw \\
+    Silne typowanie ID & tak (osobne typy) & wymaga dodatkowej pracy \\
+    Złożoność API dla potrzeb DDS & minimalna & nadmiarowa \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Innymi słowy, \code{petgraph} oferowałby bogaty zestaw algorytmów, których DDS
+nie potrzebuje, kosztem cięższego API i bez gwarancji generacyjnej ważności
+kluczy „za darmo''. \code{slotmap} dostarcza dokładnie tego, co konieczne —
+stabilnej, bezpiecznej typowo tablicy encji — i nic ponadto. Zgodnie z zasadą
+minimalizmu zależności jest to wybór właściwy dla narzędzia, którego trasy są
+ustalone z góry.
+
+\section{Rozdział modelu on-disk i runtime}
+\label{sec:arch-ondisk-runtime}
+
+Model runtime z \Cref{sec:arch-runtime} jest zoptymalizowany pod kątem
+wykonania: posługuje się kluczami \code{slotmap}, prekompilowanymi czasami
+przejazdu i ulotnym stanem. Postać taka jest jednak nieodpowiednia do
+trwałego zapisu — klucze generacyjne nie mają sensu poza konkretnym przebiegiem
+procesu, a stan runtime nie należy do definicji scenariusza. Dlatego crate
+\code{dds-scenario} wprowadza odrębną reprezentację dyskową opartą na obiektach
+transferu danych (DTO) ze stringowymi identyfikatorami.
+
+\subsection{DTO ze stringowymi identyfikatorami}
+
+Strukturą wierzchołkową formatu pliku jest \code{ScenarioFile}, agregująca:
+wersję schematu (\code{schema\_version}), metadane (\code{MetaDef}: nazwa,
+rozmiar płótna), parametry symulacji (\code{SimulationDef}), oraz wektory
+definicji: \code{StationDef}, \code{TrackDef}, \code{RouteDef},
+\code{TrainDef} i \code{DelayType}. Każda definicja posługuje się
+\emph{stringowym} identyfikatorem nadanym przez autora scenariusza, na przykład:
+\begin{rust}
+pub struct StationDef { pub id: String, pub name: String,
+                        pub x: f64, pub y: f64 }
+pub struct TrackDef   { pub id: String, pub a: String, pub b: String,
+                        pub v_max: u32, pub double_track: bool }
+pub struct RouteDef   { pub id: String, pub tracks: Vec<String> }
+pub struct TrainDef   { pub designation: String, pub start: String,
+                        pub route: String, pub start_frame: u32,
+                        pub back_and_forth: u32 }
+\end{rust}
+Referencje są tu \emph{symboliczne}: szlak \code{TrackDef} odwołuje się do
+swoich stacji przez ich stringowe \code{id} (pola \code{a}, \code{b}), trasa
+wymienia szlaki po nazwach, a pociąg wskazuje stację startową i trasę po ich
+identyfikatorach. Taka reprezentacja jest czytelna i edytowalna ręcznie,
+odporna na zmiany kolejności wpisów oraz niezależna od ulotnych kluczy runtime.
+Mapowanie nazw DTO na sekcje TOML realizują atrybuty \code{serde}
+(np. \code{rename = "station"} dla wektora \code{stations}), dzięki czemu w
+pliku występują powtarzalne tablice \code{[[station]]}, \code{[[track]]} i~tak
+dalej.
+
+\subsection{Funkcja \code{build}: DTO $\rightarrow$ runtime}
+
+Konwersję postaci dyskowej w model runtime realizuje funkcja \code{build}.
+Wykonuje ona trzy splecione zadania: rozwiązanie referencji symbolicznych do
+kluczy \code{slotmap}, walidację spójności oraz prekompilację wielkości
+pochodnych (planowego czasu przejazdu \Tc). Przebieg procedury przedstawia
+\Cref{alg:build}.
+
+\begin{algorithm}[htbp]
+\caption{Procedura \code{build}: budowa modelu runtime z DTO.}
+\label{alg:build}
+\begin{algorithmic}[1]
+\Require plik scenariusza \code{file} (DTO)
+\Ensure zweryfikowany \code{Scenario} albo błąd walidacji
+\State utwórz pustą sieć \code{network}
+\For{każda stacja $s$ w \code{file.stations}}
+  \If{\code{id} $s$ już widziane} \Return błąd „duplicate station id'' \EndIf
+  \State dodaj stację do sieci, zapamiętaj odwzorowanie $s.\code{id}\mapsto$ \code{StationId}
+\EndFor
+\For{każdy szlak $t$ w \code{file.tracks}}
+  \If{\code{id} $t$ już widziane} \Return błąd „duplicate track id'' \EndIf
+  \State rozwiąż $t.a$, $t.b$ na \code{StationId}; gdy brak — \Return błąd „unknown station''
+  \If{$t.a = t.b$} \Return błąd „connects a station to itself'' \EndIf
+  \State dodaj szlak, zapamiętaj $t.\code{id}\mapsto$ \code{TrackId}
+\EndFor
+\For{każda trasa $r$ w \code{file.routes}}
+  \If{\code{id} $r$ duplikat \textbf{lub} $r$ pusta} \Return błąd \EndIf
+  \State rozwiąż każdy szlak trasy na \code{TrackId}; gdy brak — \Return błąd
+\EndFor
+\For{każdy pociąg $td$ (indeks $i$) w \code{file.trains}}
+  \State rozwiąż stację startową i~trasę; gdy brak — \Return błąd
+  \If{stacja startowa nie jest krańcem pierwszego szlaku trasy} \Return błąd \EndIf
+  \State $\Tc \gets$ \code{compute\_tc(network, route, back\_and\_forth)}
+  \State wstaw \code{Train::initial(...)} z~pozycją startową i~\Tc
+\EndFor
+\State sprawdź unikalność kodów typów opóźnień
+\State wyznacz stacje izolowane; jeśli niepuste — \Return błąd „isolated station(s)''
+\State \Return \code{Scenario\{ meta, network, trains, delay\_types, params \}}
+\end{algorithmic}
+\end{algorithm}
+
+Prekompilacja \Tc{} zasługuje na uwagę: dla każdego pociągu funkcja
+\code{compute\_tc} sumuje po szlakach trasy iloraz długości euklidesowej szlaku
+i jego prędkości maksymalnej, przeskalowany do minut, i mnoży przez liczbę
+przejazdów (nawroty $+1$), zaokrąglając w górę:
+\begin{equation}
+  \Tc = \ceil*{\Bigl(\textstyle\sum_{t\in\text{trasa}}
+        \frac{\operatorname{dist}(t)}{\vmax(t)}\cdot 60\Bigr)
+        \cdot(\code{back\_and\_forth}+1)}.
+  \label{eq:tc-build}
+\end{equation}
+Obliczenie to wykonuje się \emph{raz}, podczas budowy, a wynik zapisuje w polu
+\code{anticipated\_travel\_time} pociągu, zatem silnik nie musi go przeliczać w
+pętli. Test jednostkowy w \code{dds-scenario} potwierdza poprawność: dla szlaku
+o długości $300$ i \vmax{}$=120$ otrzymujemy
+$\Tc=\ceil{300/120\cdot 60}=\ceil{150}=150$~min.
+
+\subsection{Reguły walidacji}
+\label{subsec:walidacja}
+
+Funkcja \code{build} pełni rolę jedynej bramy między światem dyskowym a
+runtime, dlatego skupia w sobie wszystkie reguły poprawności. Zestawiono je w
+\Cref{tab:validation}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Reguły walidacji egzekwowane przez \code{build}.}
+  \label{tab:validation}
+  \small
+  \begin{tabular}{@{}lp{8.2cm}@{}}
+    \toprule
+    \textbf{Reguła} & \textbf{Warunek / komunikat błędu} \\
+    \midrule
+    Unikalne ID stacji & brak powtórzeń \code{id} stacji \\
+    Unikalne ID szlaków & brak powtórzeń \code{id} szlaku \\
+    Istniejące referencje stacji & \code{a}, \code{b} szlaku wskazują znane stacje \\
+    Szlak niezerowy & szlak nie łączy stacji z samą sobą ($a\neq b$) \\
+    Unikalne i niepuste trasy & brak duplikatów \code{id}, każda trasa $\geq 1$ szlak \\
+    Istniejące szlaki w trasie & każdy szlak trasy jest znany \\
+    Referencje pociągu & stacja startowa i trasa pociągu istnieją \\
+    Spójność start--trasa & stacja startowa jest krańcem pierwszego szlaku trasy \\
+    Unikalne kody typów opóźnień & brak powtórzeń \code{code} \\
+    Brak stacji izolowanych & każda stacja incydentna do $\geq 1$ szlaku \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Wymóg braku stacji izolowanych (\Cref{def:network}) realizuje metoda
+\code{isolated\_stations} sieci: zbiera wszystkie stacje incydentne do
+jakiegokolwiek szlaku, po czym zwraca te, których w tym zbiorze nie ma.
+Zapewnia to, że każda stacja jest osiągalna ruchowo i odpowiada wymaganiu
+spójności grafu sformułowanemu w \Cref{ch:model}. Reguła spójności
+start--trasa (stacja startowa musi być krańcem pierwszego szlaku) gwarantuje z
+kolei, że pociąg może faktycznie rozpocząć jazdę po zadanej trasie. Wszystkie
+naruszenia są zgłaszane jako wariant \code{ScenarioError::Validation} z
+opisowym komunikatem, co ułatwia diagnozę błędnego scenariusza zarówno z
+poziomu CLI (\code{validate}), jak i edytora map w GUI.
+
+\subsection{Funkcja \code{to\_file}: runtime $\rightarrow$ DTO}
+
+Operacją odwrotną do \code{build} jest \code{to\_file}, serializująca model
+runtime z powrotem do postaci DTO. Wykorzystuje ją edytor map w \code{dds-app}
+do utrwalania zmian. Ponieważ model runtime porzuca pierwotne stringowe
+identyfikatory (zastępuje je kluczami \code{slotmap}), \code{to\_file} musi je
+\emph{zsyntetyzować}: stacjom nadaje identyfikatory \code{S1}, \code{S2},
+\dots, szlakom \code{T1}, \code{T2}, \dots, a trasom \code{R1}, \code{R2},
+\dots Trasy są odtwarzane przez deduplikację ciągów szlaków poszczególnych
+pociągów — dwa pociągi o identycznej sekwencji szlaków otrzymują tę samą
+trasę. Dzięki temu wyjściowy plik pozostaje zwięzły i wolny od powtórzeń.
+
+\begin{uwaga}
+Cykl \code{build} $\rightarrow$ \code{to\_file} $\rightarrow$ \code{build} nie
+jest tożsamością na poziomie tekstu pliku (oryginalne nazwy ID giną na rzecz
+syntetycznych \code{S1}/\code{T1}/\code{R1}), lecz \emph{jest} tożsamością na
+poziomie semantyki modelu. Test \code{to\_file\_round\_trips\_through\_build}
+potwierdza, że po przejściu obu kierunków zachowane zostają: liczba stacji,
+liczba szlaków, liczba pociągów, zbiór typów opóźnień oraz — co kluczowe dla
+poprawności symulacji — sumaryczny planowy czas przejazdu \Tc, gdyż geometria
+mapy pozostaje identyczna.
+\end{uwaga}
+
+Oddzielenie modelu dyskowego od runtime przynosi zatem dwie korzyści naraz:
+stabilny, czytelny kontrakt pliku (odporny na zmiany wewnętrznej reprezentacji
+i na recykling kluczy) oraz zoptymalizowany, bezpieczny typowo model wykonania.
+Granica między nimi jest pojedyncza i jawna — to funkcje \code{build} oraz
+\code{to\_file}, w których skupiona jest cała logika tłumaczenia i walidacji.
+
+\section{Format scenariusza .dds.toml}
+\label{sec:arch-format}
+
+Trwałą postacią scenariusza jest plik tekstowy w formacie TOML (alternatywnie
+JSON), domyślnie z rozszerzeniem \code{.dds.toml}. Wybór formatu jest
+determinowany rozszerzeniem pliku: funkcja \code{format\_for} mapuje
+\code{.toml} na \code{Format::Toml}, \code{.json} na \code{Format::Json}, a
+nieznane rozszerzenie odrzuca błędem \code{UnknownFormat}. Funkcje
+\code{parse}/\code{serialize} oraz \code{load}/\code{save} obsługują oba
+formaty symetrycznie, co potwierdzają testy tożsamości obiegu (\emph{round-trip})
+dla TOML i JSON.
+
+\subsection{Struktura sekcji}
+
+Plik otwiera deklaracja wersji schematu, \code{schema\_version = "1.0.0"},
+stanowiąca kontrakt zgodności. Dalej występują sekcje:
+\begin{itemize}
+  \item \code{[meta]} — nazwa scenariusza oraz rozmiar płótna
+    \code{canvas = \{ w, h \}};
+  \item \code{[simulation]} — parametry przebiegu: \code{seed},
+    \code{tick\_minutes}, \code{independent\_events\_rate},
+    \code{cancel\_delay\_threshold}, \code{min\_stat\_delay}, \code{max\_frame},
+    \code{mode};
+  \item \code{[[station]]} — powtarzalne wpisy stacji (\code{id}, \code{name},
+    \code{x}, \code{y});
+  \item \code{[[track]]} — szlaki (\code{id}, \code{a}, \code{b},
+    \code{v\_max}, \code{double\_track});
+  \item \code{[[route]]} — trasy (\code{id}, \code{tracks});
+  \item \code{[[train]]} — pociągi (\code{designation}, \code{start},
+    \code{route}, \code{start\_frame}, \code{back\_and\_forth});
+  \item \code{[[delay\_type]]} — typy opóźnień (\code{code}, \code{name},
+    \code{trigger}, \code{impact}, \code{propagation}, \code{regime}).
+\end{itemize}
+Krótki fragment ilustracyjny przedstawia \Cref{lst:toml-frag}; pełną gramatykę
+formatu wraz z opisem każdego pola omówiono w \Cref{ch:dodatki}.
+
+\begin{toml}
+schema_version = "1.0.0"
+
+[meta]
+name   = "Dolny Slask"
+canvas = { w = 1000.0, h = 500.0 }
+
+[simulation]
+seed = 7
+mode = "data_driven"
+
+[[station]]
+id = "WRO"
+name = "Wroclaw Glowny"
+x = 500.0
+y = 250.0
+
+[[track]]
+id = "WRO-SWI"
+a = "WRO"
+b = "SWI"
+v_max = 120
+double_track = true
+
+[[route]]
+id = "R1"
+tracks = ["WRO-SWI", "SWI-WALB"]
+
+[[train]]
+designation = "KD1"
+start = "WRO"
+route = "R1"
+start_frame = 0
+\end{toml}
+\captionof{listing}{Fragment scenariusza \code{.dds.toml} ze stringowymi
+identyfikatorami i symbolicznymi referencjami (sekcje skrócone).}
+\label{lst:toml-frag}
+
+Wartości domyślne parametrów symulacji pochodzą z \code{SimParams::default}:
+\code{seed}$=42$, \code{tick\_minutes}$=1$, \code{independent\_events\_rate}%
+$=10{,}0$, \code{cancel\_delay\_threshold}$=500$, \code{min\_stat\_delay}$=5$,
+\code{max\_frame}$=4000$ oraz \code{mode}$=$\code{DataDriven}. Pole
+\code{mode} odwzorowuje typ wyliczeniowy \code{EngineMode} o dwóch wariantach:
+\code{DataDriven} (czysta semantyka data-driven, domyślna) oraz
+\code{ParityJava} (parytet z oryginałem w języku Java); w bieżącej wersji
+zaimplementowano jedynie tryb \code{DataDriven}, co szczegółowo omówiono w
+\Cref{ch:weryfikacja}. Atrybut \code{serde(rename\_all = "snake\_case")}
+sprawia, że w pliku zapisuje się te warianty jako \code{data\_driven} i
+\code{parity\_java}.
+
+\subsection{Reguły walidacji formatu}
+
+Sam parser TOML/JSON egzekwuje jedynie poprawność składniową i typową
+(np. \code{v\_max} musi być liczbą całkowitą bez znaku). Walidacja
+\emph{semantyczna} — istnienie referencji, spójność grafu, unikalność
+identyfikatorów — jest celowo wyniesiona poza parser, do funkcji \code{build}
+(\Cref{subsec:walidacja}). Dzięki temu format pliku pozostaje czysto
+deklaratywny, a cała wiedza o tym, co stanowi \emph{poprawny} scenariusz, jest
+skupiona w jednym, testowalnym miejscu. Wiele pól ma sensowne wartości
+domyślne (atrybut \code{serde(default)}): pusta nazwa stacji jest zastępowana
+jej identyfikatorem, brak oznaczenia pociągu generuje etykietę \code{T00000},
+a domyślna dwutorowość szlaku to \emph{fałsz} (linia jednotorowa). Taki podział
+ról — leniwy, tolerancyjny parser i rygorystyczna, scentralizowana walidacja
+semantyczna — jest spójny z postulatem reprodukowalności i jednoznaczności
+wejścia, fundamentalnym dla wiarygodnego eksperymentu symulacyjnego
+\cite{LawSim2015}.
+
+\section{Podsumowanie}
+\label{sec:arch-summary}
+
+W rozdziale przedstawiono architekturę DDS jako przestrzeń roboczą czterech
+crate'ów o ściśle rozdzielonych odpowiedzialnościach: bezgłowego rdzenia
+\code{dds-core}, warstwy formatu \code{dds-scenario} oraz dwóch warstw
+prezentacji — \code{dds-cli} i \code{dds-app} — napędzanych przez ten sam
+deterministyczny silnik. Omówiono model danych runtime oparty na kontenerach
+\code{slotmap} z generacyjnymi, silnie typowanymi identyfikatorami, uzasadniając
+ten wybór wobec \code{petgraph} brakiem potrzeby wyznaczania ścieżek i
+wymaganiem stabilności kluczy w edytorze. Wreszcie wyjaśniono rozdział modelu
+dyskowego (DTO ze stringowymi ID) od runtime, z pojedynczą, jawną granicą w
+postaci funkcji \code{build} (wraz z prekompilacją \Tc{} i kompletem reguł
+walidacji) oraz \code{to\_file}. Tak zarysowana statyczna struktura systemu
+stanowi rusztowanie dla pętli silnika opisanej w \Cref{ch:implementacja} oraz
+dla procedur weryfikacyjnych z \Cref{ch:weryfikacja}.

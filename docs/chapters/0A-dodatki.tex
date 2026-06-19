@@ -1,0 +1,474 @@
+\chapter{Dodatki}\label{ch:dodatki}
+
+Niniejszy dodatek pełni funkcję referencyjną. Zebrano w nim materiały, które
+w głównym toku wywodu (\Cref{ch:model}, \Cref{ch:architektura},
+\Cref{ch:implementacja}) byłyby zbyt obszerne lub zbyt szczegółowe, lecz których
+znajomość jest niezbędna do samodzielnego odtworzenia eksperymentów oraz do
+przygotowania własnych scenariuszy symulacyjnych dla narzędzia DDS. Kolejno
+przedstawiono: pełny przykładowy scenariusz w formacie \code{.dds.toml} wraz
+z omówieniem (\Cref{sec:dod-scenariusz}), kompletny schemat tego formatu
+w postaci tabel pól (\Cref{sec:dod-schemat}), szczegółową specyfikację typów
+algebraicznych modelu opóźnień (\Cref{sec:dod-typy}), wykaz komend interfejsu
+wiersza poleceń (\Cref{sec:dod-cli}) oraz instrukcję instalacji i uruchomienia
+(\Cref{sec:dod-instalacja}). Materiał ten jest zgodny z wersją schematu
+\code{schema\_version = "1.0.0"}.
+
+% =====================================================================
+\section{Pełny przykładowy scenariusz}\label{sec:dod-scenariusz}
+% =====================================================================
+
+Plik \code{examples/dolny-slask-stochastic.dds.toml} jest scenariuszem
+referencyjnym całej pracy: na nim wykonano przebiegi Monte Carlo, których wyniki
+omówiono w \Cref{ch:wyniki}. Odwzorowuje on uproszczony fragment sieci kolejowej
+Dolnego Śląska z węzłem we Wrocławiu Głównym oraz cztery relacje wybiegające
+z tego węzła. W odróżnieniu od wariantu deterministycznego
+(\code{dolny-slask.dds.toml}) wielkości opóźnień są tutaj próbkowane z rozkładów
+o ciężkim prawym ogonie, a wyzwalanie zdarzeń jest zależne od ekspozycji
+(liczone na pociągo-minutę lub pociągo-kilometr), zgodnie z konwencją przyjętą
+w literaturze niezawodnościowej transportu kolejowego \cite{BukerSeybold2012,
+Cui2016calibration}. Pełną treść pliku przytoczono na
+\Cref{lst:scenariusz-pelny}.
+
+\lstinputlisting[language=TOML,caption={Pełny scenariusz referencyjny
+\code{examples/dolny-slask-stochastic.dds.toml}.},label={lst:scenariusz-pelny}]%
+{../examples/dolny-slask-stochastic.dds.toml}
+
+\subsection{Omówienie struktury pliku}
+
+\paragraph{Nagłówek i metadane.}
+Pole \code{schema\_version} wiąże plik z konkretną wersją kontraktu formatu;
+warstwa wczytująca (\code{dds-scenario}) odrzuca pliki o niezgodnej, niewspieranej
+strukturze już na etapie deserializacji. Sekcja \code{[meta]} zawiera nazwę
+wyświetlaną oraz wymiary płótna edytora map \code{canvas = \{ w, h \}}.
+Współrzędne stacji wyrażone są w jednostkach płótna, lecz traktowane są
+bezpośrednio jako kilometry przy obliczaniu długości euklidesowej szlaków,
+co opisano w \Cref{ch:model}.
+
+\paragraph{Parametry symulacji.}
+W sekcji \code{[simulation]} ustawiono \code{seed = 42}, \code{max\_frame = 4000}
+oraz \code{mode = "data\_driven"}. Pozostałe pola (\code{tick\_minutes},
+\code{independent\_events\_rate}, \code{cancel\_delay\_threshold},
+\code{min\_stat\_delay}) zostały pominięte i przyjmują wartości domyślne
+zdefiniowane w strukturze \code{SimParams} (zob.\ \Cref{sec:dod-schemat}). Ziarno
+generatora jest jedynym źródłem losowości, co gwarantuje, że trójka
+\code{(seed, scenariusz, mode)} wyznacza wynik bit-w-bit identyczny — wymóg
+reprodukowalności narzędzia analitycznego \cite{LawSim2015, LEcuyer2012rng}.
+
+\paragraph{Topologia sieci.}
+Zdefiniowano sześć stacji (Wrocław Główny, Świdnica, Wałbrzych, Legnica, Opole,
+Rawicz) oraz pięć szlaków. Istotne dla modelu jest pole \code{double\_track}:
+szlak Świdnica–Wałbrzych (\code{SWI\_WALB}, $\vmax = 80$) jest jednotorowy,
+pozostałe — dwutorowe. Jednotorowość uruchamia formułę
+\code{double\_if\_single\_track} w typie WCZ, podwajając czas wstrzymania ruchu
+(brak możliwości wyminięcia, zob.\ \Cref{ch:model} oraz \Cref{ch:tlo} odnośnie
+zasad następstwa pociągów \cite{Pachl2021, HansenPachl2014}). Cztery trasy
+(\code{[[route]]}) są ciągami szlaków; każdy z sześciu pociągów
+(\code{[[train]]}) startuje z Wrocławia w zadanej minucie \code{start\_frame},
+co rozkłada ruch w czasie i wytwarza sytuacje następstwa na wspólnym korytarzu.
+
+\paragraph{Typy opóźnień.}
+Cztery wpisy \code{[[delay\_type]]} ilustrują wszystkie istotne osie modelu
+data-driven:
+\begin{itemize}
+  \item \textbf{AL} (awaria lokomotywy) — hazard \code{per\_train\_minute} ze
+    współczynnikiem $0{,}0009$ zdarzeń na pociągo-minutę; wielkość losowana
+    z rozkładu \Lognormal(3{,}4;\,0{,}6) (średnia $e^{3{,}4 + 0{,}6^2/2}\approx 36$
+    min), niezależnie od $\Tc$; propagacja ułamkami $0{,}142857\approx 1/7$
+    (pociągi k1--3) i $0{,}071428\approx 1/14$ (pociągi k4--6).
+  \item \textbf{WCZ} (wypadek z udziałem człowieka/zwierzęcia) — hazard
+    \code{per\_track\_km\_minute} ($4{,}5\cdot 10^{-6}$ na pociągo-km-minutę),
+    skalujący się z długością szlaku; wielkość \Lognormal(4{,}0;\,0{,}7)
+    podwajana na jednotorówce.
+  \item \textbf{ZWA} (złe warunki atmosferyczne) — globalny hazard
+    \code{per\_train\_minute} ($0{,}02$) bramkowany \emph{reżimem} pogodowym:
+    epizody startują z prawdopodobieństwem $0{,}0015$ na minutę i trwają średnio
+    $180$ min (\Exponential), modelując czasową korelację zakłóceń
+    \cite{MeesterMuns2007, BukerSeybold2012}.
+  \item \textbf{ASRK} (awaria sterowania ruchem kolejowym) — rzadkie zdarzenie
+    globalne \code{bernoulli} ($p = 0{,}04/10$); wielkość \Gammadist(2;\,3)
+    (średnia $6$ min).
+\end{itemize}
+Łącznie scenariusz ten obejmuje wszystkie cztery rodzaje wyzwalania, pięć
+z sześciu rodzin rozkładów oraz mechanizm reżimu, stanowiąc kompletny przykład
+funkcjonalny formatu.
+
+% =====================================================================
+\section{Schemat formatu \code{.dds.toml}}\label{sec:dod-schemat}
+% =====================================================================
+
+Format scenariusza jest kontraktem na dysku: jego pola odwzorowują obiekty
+transferu danych (DTO) z crate'u \code{dds-scenario}, w których identyfikatory są
+łańcuchami znaków (a nie kluczami \code{slotmap}), co zapewnia czytelność dla
+człowieka i stabilność przy edycji. Poniższe tabele dokumentują wszystkie sekcje
+i pola. Tabela \ref{tab:dod-meta-sim} obejmuje \code{[meta]} oraz
+\code{[simulation]}, tabela \ref{tab:dod-topologia} — encje topologiczne, a
+tabela \ref{tab:dod-typ} — strukturę typu opóźnienia. Pola oznaczone jako
+opcjonalne mogą zostać pominięte; przyjmują wówczas podaną wartość domyślną.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Pola sekcji \code{[meta]} i \code{[simulation]}.}
+  \label{tab:dod-meta-sim}
+  \begin{tabular}{@{}llp{6.6cm}@{}}
+    \toprule
+    Pole & Typ & Znaczenie (wartość domyślna) \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{\code{[meta]}}} \\
+    \code{name}   & string & Nazwa wyświetlana scenariusza. \\
+    \code{canvas} & \{w,h: float\} & Wymiary płótna edytora ($1000\times500$). \\
+    \addlinespace
+    \multicolumn{3}{@{}l}{\textit{\code{[simulation]}}} \\
+    \code{seed}                     & u64  & Ziarno generatora RNG. \\
+    \code{tick\_minutes}            & u32  & Długość ticku w minutach ($1$). \\
+    \code{independent\_events\_rate}& float& Dzielnik $rate$ dla wyzwalaczy globalnych ($10$). \\
+    \code{cancel\_delay\_threshold} & i32  & Próg anulowania pociągu w min ($500$). \\
+    \code{min\_stat\_delay}         & u32  & Próg istotności statystycznej UTK w min ($5$). \\
+    \code{max\_frame}               & u32  & Maksymalna liczba ticków przebiegu. \\
+    \code{mode}                     & enum & Tryb silnika: \code{data\_driven} / \code{parity\_java}. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Encje topologiczne: \code{[[station]]}, \code{[[track]]},
+    \code{[[route]]}, \code{[[train]]}.}
+  \label{tab:dod-topologia}
+  \begin{tabular}{@{}llp{6.4cm}@{}}
+    \toprule
+    Pole & Typ & Znaczenie \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{\code{[[station]]}} — wierzchołek sieci} \\
+    \code{id}    & string & Unikalny identyfikator stacji. \\
+    \code{name}  & string & Nazwa (opcjonalna; domyślnie \code{id}). \\
+    \code{x, y}  & float  & Współrzędne na płótnie (interpretowane jako km). \\
+    \addlinespace
+    \multicolumn{3}{@{}l}{\textit{\code{[[track]]}} — krawędź (szlak)} \\
+    \code{id}            & string & Unikalny identyfikator szlaku. \\
+    \code{a, b}          & string & Identyfikatory stacji krańcowych ($a\neq b$). \\
+    \code{v\_max}        & u32    & Prędkość maksymalna szlaku w km/h. \\
+    \code{double\_track} & bool   & Czy szlak jest dwutorowy (opcjonalne, \code{false}). \\
+    \addlinespace
+    \multicolumn{3}{@{}l}{\textit{\code{[[route]]}} — trasa} \\
+    \code{id}     & string         & Unikalny identyfikator trasy. \\
+    \code{tracks} & [string]       & Uporządkowany ciąg identyfikatorów szlaków. \\
+    \addlinespace
+    \multicolumn{3}{@{}l}{\textit{\code{[[train]]}} — pociąg} \\
+    \code{designation}    & string & Oznaczenie (opcjonalne; domyślnie \code{T00000}). \\
+    \code{start}          & string & Stacja startowa (kraniec pierwszego szlaku trasy). \\
+    \code{route}          & string & Identyfikator trasy. \\
+    \code{start\_frame}   & u32    & Minuta wstawienia pociągu (opcjonalne, $0$). \\
+    \code{back\_and\_forth}& u32   & Liczba nawrotów ponad jeden przejazd (opcjonalne, $0$). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Pola wpisu \code{[[delay\_type]]}.}
+  \label{tab:dod-typ}
+  \begin{tabular}{@{}llp{6.8cm}@{}}
+    \toprule
+    Pole & Typ & Znaczenie \\
+    \midrule
+    \code{code}        & string        & Unikalny kod typu (np. \code{AL}). \\
+    \code{name}        & string        & Nazwa opisowa. \\
+    \code{trigger}     & TriggerSpec   & Specyfikacja wyzwalania (\Cref{tab:dod-trigger}). \\
+    \code{impact}      & ImpactSpec    & Wielkość dla pojazdu dotkniętego (\Cref{tab:dod-impact}). \\
+    \code{propagation} & Propagation   & Kaskada do pociągów następnych (opcjonalne, pusta). \\
+    \code{regime}      & RegimeSpec    & Reżim korelujący (opcjonalne; brak = zawsze aktywny). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{uwaga}
+Walidacja w funkcji \code{build()} sprawdza: unikalność wszystkich identyfikatorów
+(stacji, szlaków, tras, kodów typów), istnienie wszystkich referencji, warunek
+$a\neq b$ dla szlaków, niepustość tras, zgodność stacji startowej z krańcem
+pierwszego szlaku trasy oraz brak wierzchołków izolowanych. Naruszenie którejkolwiek
+reguły kończy się błędem \code{ScenarioError::Validation} z czytelnym komunikatem,
+zanim symulacja zostanie uruchomiona.
+\end{uwaga}
+
+% =====================================================================
+\section{Specyfikacja typów modelu opóźnień}\label{sec:dod-typy}
+% =====================================================================
+
+Gramatyka opisująca opóźnienia jest celowo \emph{zamknięta}: to zbiór wyliczeń
+(\code{enum}), a nie interpreter wyrażeń. Dzięki temu każdą definicję można
+deserializować, walidować, edytować w formularzu GUI i serializować z powrotem
+bez ryzyka wykonania dowolnego kodu. Każdy wariant jest reprezentowany w TOML
+przez tablicę z polem rozróżniającym \code{kind} (konwencja \code{snake\_case}).
+Poniższe tabele wyliczają warianty pięciu typów algebraicznych: \code{TriggerSpec},
+\code{DelayFormula}, \code{Distribution}, \code{StageFormula} oraz \code{Rounding}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Warianty \code{TriggerSpec} (\code{kind}, parametry, znaczenie).}
+  \label{tab:dod-trigger}
+  \begin{tabular}{@{}llp{6.2cm}@{}}
+    \toprule
+    \code{kind} & Parametry & Znaczenie \\
+    \midrule
+    \code{bernoulli}        & \code{min\_prob}, \code{max\_prob}, \code{rate} &
+      Globalny: jeden rzut na tick, $p = \texttt{min\_prob}/\texttt{rate}$; przy
+      trafieniu losowany jeden uprawniony pociąg. \\
+    \code{poisson}          & \code{lambda} &
+      Globalny: w obecnej implementacji rzut $p = \lambda$ (uproszczenie). \\
+    \code{per\_train\_minute} & \code{rate} &
+      Ekspozycyjny: każdy uprawniony pociąg wyzwala niezależnie z
+      $p = 1 - e^{-\texttt{rate}}$ na minutę. \\
+    \code{per\_track\_km\_minute} & \code{rate} &
+      Ekspozycyjny: $p = 1 - e^{-\texttt{rate}\cdot \ell}$, $\ell$ = długość
+      bieżącego szlaku [km]. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Wyzwalacze globalne odwzorowują pierwotne zachowanie prototypu Javy (jeden rzut
+na tick dla całej sieci); wyzwalacze ekspozycyjne — kluczowy wkład jakościowy
+rozdziału modelowego — sprawiają, że zapadalność skaluje się z rozmiarem sieci
+(liczbą pociągów, sumą pociągo-kilometrów), zgodnie z konwencją wyrażania
+niezawodności kolei \cite{BukerSeybold2012, Higgins1998}. „Uprawniony'' oznacza
+pociąg w stanie \emph{Running} o zerowym pozostałym czasie oczekiwania.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Warianty \code{DelayFormula} — wielkość opóźnienia,
+    ewaluowana z $(\Tc,\,\text{double\_track})$.}
+  \label{tab:dod-impact}
+  \begin{tabular}{@{}llp{6.4cm}@{}}
+    \toprule
+    \code{kind} & Parametry & Wartość (próbka / średnia) \\
+    \midrule
+    \code{const}                  & \code{value: i64} & Stała liczba minut. \\
+    \code{frac\_of\_tc}           & \code{num: f64}   & $\texttt{num}\cdot\Tc$. \\
+    \code{double\_if\_single\_track} & \code{inner}   & \code{inner}, lub $2\cdot$\code{inner} na jednotorówce. \\
+    \code{scale}                  & \code{by: f64}, \code{inner} & $\texttt{by}\cdot$\code{inner}. \\
+    \code{sample}                 & \code{distribution} & Próbka z rozkładu (niezależna od $\Tc$). \\
+    \code{sample\_times\_tc}      & \code{distribution} & (Próbka z rozkładu) $\cdot\,\Tc$. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Struktura \code{impact} łączy \code{base: DelayFormula} z trybem zaokrąglenia
+\code{rounding}. Warianty \code{sample} i \code{sample\_times\_tc} czynią wielkość
+zmienną losową, co stanowi podstawę analizy ryzyka ogonowego (P95/P99) opisanej
+w \Cref{ch:wyniki} \cite{BriggsBeck2007, Yuan2006}. Wartość bazowa jest losowana
+\emph{raz} na zdarzenie, a kolejne etapy propagacji odwołują się do tej samej
+próbki, dzięki czemu kaskada podąża za pierwotnym opóźnieniem.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Warianty \code{Distribution} (rozkład wielkości / czasu trwania).}
+  \label{tab:dod-dist}
+  \begin{tabular}{@{}llp{5.6cm}@{}}
+    \toprule
+    \code{kind} & Parametry & Średnia w postaci zamkniętej \\
+    \midrule
+    \code{constant}    & \code{value}        & $\texttt{value}$. \\
+    \code{uniform}     & \code{low}, \code{high} & $(\texttt{low}+\texttt{high})/2$. \\
+    \code{exponential} & \code{mean}         & $\texttt{mean}$ (tempo $\lambda = 1/\texttt{mean}$). \\
+    \code{lognormal}   & \code{mu}, \code{sigma} & $e^{\mu + \sigma^2/2}$. \\
+    \code{gamma}       & \code{shape}, \code{scale} & $\texttt{shape}\cdot\texttt{scale}$. \\
+    \code{weibull}     & \code{shape}, \code{scale} & $\texttt{scale}\cdot\Gamma(1 + 1/\texttt{shape})$. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Próbki są obcinane do wartości nieujemnych; funkcja $\Gamma$ liczona jest przez
+\code{libm::tgamma}, a samo próbkowanie — przez \code{rand\_distr}. Rodziny
+log-normalna, gamma i Weibulla są najczęściej przywoływane w literaturze
+modelowania opóźnień kolejowych ze względu na zdolność odwzorowania prawego ogona
+\cite{JohnsonKotz1994, Yuan2006, BriggsBeck2007}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Warianty \code{StageFormula} (etap propagacji) i \code{Rounding}.}
+  \label{tab:dod-stage}
+  \begin{tabular}{@{}llp{6.0cm}@{}}
+    \toprule
+    \code{kind} / wariant & Parametry & Znaczenie \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{\code{StageFormula}}} \\
+    \code{frac\_of\_impact} & \code{value: f64} & $\texttt{value}\cdot\text{base\_raw}$ — ułamek wielkości pojazdu dotkniętego. \\
+    \code{const}            & \code{value: i64} & Stała liczba minut. \\
+    \addlinespace
+    \multicolumn{3}{@{}l}{\textit{\code{Rounding}}} \\
+    \code{ceil}     & --- & Zaokrąglenie w górę (sufitowe) — domyślne. \\
+    \code{int\_div} & --- & Zaokrąglenie w dół (podłoga), jak dzielenie całkowite. \\
+    \code{truncate} & --- & Obcięcie do zera. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Pojedynczy etap propagacji to para \code{\{ until, formula \}}; sekwencja etapów
+przypisuje formułę pociągom następnym o indeksie $i \le \texttt{until}$ (wybierany
+jest pierwszy pasujący etap). Na przykład etapy \code{[3, 6]} typu AL oznaczają,
+że pociągi k1--3 stosują etap zerowy, a k4--6 — pierwszy. Reżim
+(\code{RegimeSpec}) opisują trzy pola: \code{start\_prob\_per\_min} (prawdopodobieństwo
+rozpoczęcia epizodu na minutę), \code{duration} (rozkład czasu trwania) oraz
+\code{hazard\_multiplier} (mnożnik hazardu w trakcie epizodu).
+
+\begin{przyklad}[Deterministyczna kaskada AL]
+Niech $\Tc = 120$ min, wielkość \code{frac\_of\_tc} z $\texttt{num}=0{,}5$,
+zaokrąglenie \code{ceil}. Pojazd dotknięty otrzymuje $\ceil{0{,}5\cdot 120} = 60$
+min. Dla etapu $0{,}142857\approx 1/7$ kolejne pociągi k1--3 otrzymują
+$\ceil{60\cdot 0{,}142857} = 9$ min, a dla etapu $0{,}071428\approx 1/14$ pociągi
+k4--6 — $\ceil{60\cdot 0{,}071428} = 5$ min. Wynik ten potwierdza test jednostkowy
+w \code{dds-core} i odpowiada „Przykładowi nr 2'' z dokumentacji oryginału.
+\end{przyklad}
+
+% =====================================================================
+\section{Komendy interfejsu wiersza poleceń}\label{sec:dod-cli}
+% =====================================================================
+
+Crate \code{dds-cli} udostępnia pięć podkomend dla binarki \code{dds}.
+Tabela \ref{tab:dod-cli} podsumowuje ich przeznaczenie i przykładowe wywołania.
+Wspólnym argumentem pozycyjnym jest ścieżka do pliku scenariusza
+(\code{.dds.toml} lub \code{.json}). Komendy \code{run}, \code{monte-carlo}
+i \code{graph-svg} pozwalają nadpisać ziarno (\code{--seed}) i liczbę ticków
+(\code{--frames}) bez modyfikacji pliku, co ułatwia eksperymenty.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Podkomendy CLI \code{dds}.}
+  \label{tab:dod-cli}
+  \begin{tabular}{@{}lp{4.6cm}p{5.2cm}@{}}
+    \toprule
+    Komenda & Opis & Przykład \\
+    \midrule
+    \code{validate} & Walidacja pliku; raport liczby encji lub błędu. &
+      \code{dds validate scn.dds.toml} \\
+    \code{info} & Streszczenie scenariusza (mapa, ziarno, typy opóźnień). &
+      \code{dds info scn.dds.toml} \\
+    \code{run} & Pojedynczy przebieg; statystyki i percentyle; opcjonalny CSV. &
+      \code{dds run scn.dds.toml --seed 7 --csv out.csv} \\
+    \code{monte-carlo} & $N$ równoległych przebiegów po zakresie ziaren; agregacja. &
+      \code{dds monte-carlo scn.dds.toml --runs 2000} \\
+    \code{graph-svg} & Przebieg z rejestracją trajektorii; eksport wykresu ruchu do SVG. &
+      \code{dds graph-svg scn.dds.toml --out g.svg --corridor 0} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Argumenty szczegółowe.}
+Komenda \code{run} przyjmuje \code{--csv <plik>} (zapis wyniku per pociąg:
+oznaczenie, opóźnienie całkowite, anulowanie, minuta ukończenia). Komenda
+\code{monte-carlo} przyjmuje \code{--runs <N>} (domyślnie $100$),
+\code{--base-seed <s>} (domyślnie $0$; przebiegi używają ziaren
+$s, s{+}1, \dots, s{+}N{-}1$), \code{--csv <plik>} (jeden wiersz na przebieg) oraz
+\code{--delays-csv <plik>} (każde istotne opóźnienie z całej puli, po jednym
+w wierszu — surowy materiał do estymacji rozkładu empirycznego). Komenda
+\code{graph-svg} przyjmuje \code{--corridor <i>} (indeks korytarza; domyślnie $0$),
+\code{--width} oraz \code{--height} (wymiary SVG, domyślnie $1100\times600$).
+Przebiegi Monte Carlo wykorzystują pulę wątków \code{rayon}
+(\code{into\_par\_iter}), a każdy przebieg posiada własny, niezależnie seedowany
+generator, co przy deterministycznej kolejności agregacji zachowuje
+reprodukowalność wyniku zbiorczego \cite{LawSim2015, RobertCasella2004}.
+
+\begin{przyklad}[Odtworzenie wyników referencyjnych]
+Aby odtworzyć nagłówkowy wynik z \Cref{ch:wyniki} (pula $n = 4505$ istotnych
+opóźnień, średnia $52{,}2$; P50${=}31$; P90${=}122$; P95${=}172$; P99${=}333$;
+maksimum $500$ min), należy uruchomić $2000$ przebiegów od ziarna bazowego $0$:
+\begin{verbatim}
+dds monte-carlo examples/dolny-slask-stochastic.dds.toml \
+    --runs 2000 --base-seed 0 --delays-csv pula.csv
+\end{verbatim}
+Plik \code{pula.csv} zawiera następnie pełną pulę opóźnień użytą do wykreślenia
+rysunków \ref{fig:dod-dist} i \ref{fig:dod-tail}.
+\end{przyklad}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/fig_distribution.pdf}
+  \caption{Histogram i dystrybuanta empiryczna puli istotnych opóźnień
+    (markery P95/P99) — wynik komendy \code{monte-carlo} z opcją
+    \code{--delays-csv}.}
+  \label{fig:dod-dist}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/fig_tail.pdf}
+  \caption{Funkcja przeżycia puli opóźnień w skali logarytmicznej osi $y$ —
+    świadectwo ciężkiego prawego ogona rozkładu.}
+  \label{fig:dod-tail}
+\end{figure}
+
+% =====================================================================
+\section{Instalacja i uruchomienie}\label{sec:dod-instalacja}
+% =====================================================================
+
+\paragraph{Wymagania.}
+Do zbudowania projektu wystarcza stabilny łańcuch narzędzi Rust (\code{rustc}
+oraz \code{cargo}) — wersja deklarowana w \code{rust-toolchain.toml} w katalogu
+głównym repozytorium \cite{KlabnikNichols2023}. Projekt nie wymaga żadnych
+zależności systemowych poza standardowymi bibliotekami platformy okienkowej,
+których aplikacja desktopowa \code{dds-app} (oparta o \code{egui}/\code{eframe})
+używa do utworzenia okna \cite{egui}. Crate'y headless (\code{dds-core},
+\code{dds-scenario}, \code{dds-cli}) budują się i działają bez zależności GUI,
+co umożliwia uruchamianie symulacji wsadowych również w środowiskach serwerowych
+i potokach ciągłej integracji.
+
+\paragraph{Budowanie.}
+Cała przestrzeń robocza (workspace) jest budowana jednym poleceniem wydanym
+w katalogu głównym repozytorium:
+\begin{verbatim}
+cargo build --workspace
+\end{verbatim}
+Do uruchomienia zoptymalizowanej wersji wsadowej zaleca się profil wydania
+(\code{cargo build --workspace --release}), istotnie skracający czas przebiegów
+Monte Carlo. Zestaw testów jednostkowych (m.in.\ test deterministycznej kaskady
+AL z \Cref{sec:dod-typy} oraz testy walidacji formatu) uruchamia się przez
+\code{cargo test --workspace}.
+
+\paragraph{Uruchamianie aplikacji graficznej.}
+Aplikację desktopową — z symulacją interaktywną, edytorem map, edytorem typów
+opóźnień, wykresem ruchu i wykresami rozkładu — uruchamia się poleceniem:
+\begin{verbatim}
+cargo run -p dds-app
+\end{verbatim}
+
+\paragraph{Uruchamianie CLI.}
+Interfejs wiersza poleceń uruchamia się przez \code{cargo run -p dds-cli --},
+przekazując podkomendę i argumenty po podwójnym myślniku. Typowa sesja analityczna
+przebiega następująco:
+\begin{verbatim}
+# 1. Walidacja i przegląd scenariusza
+cargo run -p dds-cli -- validate examples/dolny-slask-stochastic.dds.toml
+cargo run -p dds-cli -- info     examples/dolny-slask-stochastic.dds.toml
+
+# 2. Pojedynczy, łagodny przebieg (seed 7) z eksportem wykresu ruchu
+cargo run -p dds-cli --release -- \
+    graph-svg examples/dolny-slask-stochastic.dds.toml \
+    --out train-graph.svg --corridor 0 --seed 7
+
+# 3. Masowy przebieg Monte Carlo z eksportem puli opóźnień
+cargo run -p dds-cli --release -- \
+    monte-carlo examples/dolny-slask-stochastic.dds.toml \
+    --runs 2000 --base-seed 0 --csv runs.csv --delays-csv pula.csv
+\end{verbatim}
+Po zbudowaniu profilu wydania binarka jest również dostępna bezpośrednio jako
+\code{target/release/dds}, co eliminuje narzut ponownej kompilacji przy
+wielokrotnych wywołaniach.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/train-graph-walb.png}
+  \caption{Wykres ruchu (diagram czas--droga) korytarza Wrocław$\to$Wałbrzych
+    dla ziarna $7$, wyeksportowany komendą \code{graph-svg}. Poziomy odcinek na
+    linii pociągu w okolicy Świdnicy odpowiada postojowi wywołanemu opóźnieniem.}
+  \label{fig:dod-traingraph}
+\end{figure}
+
+\begin{uwaga}
+Pojedynczy przebieg dla ziarna $7$ jest łagodny: wszystkie sześć pociągów kończy
+bieg, a percentyle wynoszą P50${=}22$, P90${=}33$, P95${=}35$, P99${=}36$ min.
+Dla porównania, rozkład próbkowy średniego opóźnienia na przebieg
+(z $2000$ przebiegów Monte Carlo) ma średnią $47{,}5$ i odchylenie standardowe
+$44{,}6$ min, przy maksimum $362$ min — co ilustruje wykres na
+\Cref{ch:wyniki} (plik \code{fig\_mc\_mean.pdf}). Rozbieżność między pojedynczym
+przebiegiem a agregatem podkreśla konieczność analizy wielu przebiegów przy ocenie
+ryzyka ogonowego \cite{LawSim2015, RobertCasella2004}.
+\end{uwaga}

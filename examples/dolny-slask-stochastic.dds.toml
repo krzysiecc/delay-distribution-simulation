@@ -148,7 +148,7 @@ propagation = { stages = [
     { until = 8, formula = { kind = "frac_of_impact", value = 0.0416 } },
 ] }
 
-# Złe warunki atmosferyczne: REŻIM pogodowy — epizody (~3 h) podbijające hazard
+# Złe warunki atmosferyczne: REŻIM pogodowy - epizody (~3 h) podbijające hazard
 # sieciowo; w trakcie epizodu drobne opóźnienia ~ wykładnicze.
 [[delay_type]]
 code = "ZWA"

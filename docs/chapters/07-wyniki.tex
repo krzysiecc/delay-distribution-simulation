@@ -1,0 +1,557 @@
+\chapter{Wyniki i analiza}\label{ch:wyniki}
+
+W niniejszym rozdziale przedstawiono wyniki uzyskane za pomocą symulatora DDS
+na referencyjnym scenariuszu obejmującym fragment sieci kolejowej Dolnego
+Śląska. Celem jest empiryczna charakterystyka rozkładu opóźnień całkowitych
+pociągów oraz ilościowa ocena ryzyka ogonowego, czyli prawdopodobieństwa
+wystąpienia opóźnień znacznie przekraczających wartość typową. Analizę
+poprowadzono dwutorowo: najpierw rozważono pojedynczy, w pełni zdeterminowany
+przebieg symulacji (z włączoną rejestracją trajektorii i wizualizacją w postaci
+wykresu ruchu pociągów), a następnie masowy eksperyment Monte Carlo obejmujący
+dwa tysiące niezależnych powtórzeń, służący do estymacji rozkładu empirycznego
+i jego percentyli. Metodyka analizy wyjścia symulacji stochastycznej, w tym
+konstrukcja przedziałów ufności dla estymatorów, opiera się na klasycznych
+opracowaniach z zakresu modelowania i analizy symulacji \cite{LawSim2015,
+RobertCasella2004}. Wszystkie podawane liczby pochodzą z faktycznych przebiegów
+narzędzia; ze względu na pełen determinizm generatora liczb pseudolosowych
+(opisany w \Cref{ch:implementacja}) wyniki te są w pełni reprodukowalne dla
+zadanej trójki \code{(seed, scenariusz, mode)}.
+
+\section{Scenariusz referencyjny: Dolny Śląsk}\label{sec:scenariusz}
+
+Scenariusz referencyjny zdefiniowano w pliku
+\code{examples/dolny-slask-stochastic.dds.toml}. Reprezentuje on uproszczony,
+lecz topologicznie realistyczny węzeł kolejowy z Wrocławiem Głównym jako
+centralnym punktem (hub), z którego wybiegają cztery niezależne relacje. Model
+sieci, model ruchu i model opóźnień omówiono szczegółowo w \Cref{ch:model};
+tutaj przypomniano jedynie te elementy, które są niezbędne do interpretacji
+wyników.
+
+\subsection{Topologia sieci}
+
+Sieć obejmuje sześć stacji: Wrocław Główny (WRO), Świdnicę (SWI), Wałbrzych
+(WALB), Legnicę (LEG), Opole (OPL) oraz Rawicz (RAW). Połączono je pięcioma
+szlakami. Współrzędne stacji na płótnie edytora traktowane są bezpośrednio jako
+kilometry (\Cref{ch:model}), wobec czego długość każdego szlaku to odległość
+euklidesowa między jego krańcami. \Cref{tab:szlaki} zestawia parametry szlaków
+wraz z obliczonymi długościami; wartość \vmax\ wyrażona jest w km/h, a kolumna
+„tory'' wskazuje, czy szlak jest dwutorowy.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Szlaki scenariusza referencyjnego Dolny Śląsk. Długość obliczona
+  jako odległość euklidesowa między stacjami na podstawie współrzędnych
+  z pliku scenariusza.}
+  \label{tab:szlaki}
+  \begin{tabular}{llrcr}
+    \toprule
+    Szlak & Relacja & \vmax\ [km/h] & Tory & Długość [km] \\
+    \midrule
+    WRO\_SWI  & Wrocław–Świdnica  & 120 & dwa  & 211 \\
+    SWI\_WALB & Świdnica–Wałbrzych & 80  & jeden & 158 \\
+    WRO\_LEG  & Wrocław–Legnica   & 160 & dwa  & 213 \\
+    WRO\_OPL  & Wrocław–Opole     & 140 & dwa  & 268 \\
+    WRO\_RAW  & Wrocław–Rawicz    & 120 & dwa  & 187 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Kluczowym elementem jakościowym jest szlak Świdnica–Wałbrzych: jest to jedyny
+odcinek \emph{jednotorowy} w sieci oraz odcinek o najniższej prędkości
+maksymalnej (\vmax{}~$=80$~km/h). Jednotorowość ma podwójne znaczenie. Po
+pierwsze, w modelu opóźnień wpływa na wielkość zdarzeń typu WCZ (wypadek
+z udziałem człowieka lub zwierzęcia), których formuła wielkości podwaja wartość
+na szlaku jednotorowym (operator \code{DoubleIfSingleTrack}, \Cref{ch:model});
+odpowiada to faktowi, że na linii jednotorowej brak alternatywnego toru
+uniemożliwia objazd i wydłuża czas przywrócenia ruchu. Po drugie, niższa
+prędkość przekłada się na łagodniejsze nachylenie linii pociągu na wykresie
+ruchu (\Cref{sec:przebieg}). Asymetria ta odróżnia relację wałbrzyską od
+pozostałych, szybkich i dwutorowych ramion węzła.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      >=stealth,
+      station/.style={circle, draw, fill=blue!10, minimum size=7mm,
+                      inner sep=1pt, font=\small\bfseries},
+      hub/.style={circle, draw, very thick, fill=red!15, minimum size=9mm,
+                  inner sep=1pt, font=\small\bfseries},
+      dbl/.style={line width=1.6pt, double, double distance=1.4pt,
+                  color=black!70},
+      sgl/.style={line width=1.4pt, color=red!70!black},
+      lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}
+    ]
+    % stacje (współrzędne przeskalowane z pliku scenariusza /80)
+    \node[station] (LEG) at (4.1, 4.0)  {LEG};
+    \node[station] (RAW) at (7.0, 4.5)  {RAW};
+    \node[hub]     (WRO) at (6.25, 2.0) {WRO};
+    \node[station] (OPL) at (9.5, 1.4)  {OPL};
+    \node[station] (SWI) at (4.0, 1.0)  {SWI};
+    \node[station] (WALB) at (2.1, -0.4) {WALB};
+    % szlaki
+    \draw[dbl] (WRO) -- node[lbl, above right]{120} (SWI);
+    \draw[sgl] (SWI) -- node[lbl, below right]{80} (WALB);
+    \draw[dbl] (WRO) -- node[lbl, right]{160} (LEG);
+    \draw[dbl] (WRO) -- node[lbl, above]{140} (OPL);
+    \draw[dbl] (WRO) -- node[lbl, right]{120} (RAW);
+    % legenda
+    \begin{scope}[shift={(8.3,4.4)}]
+      \draw[dbl] (0,0.4) -- (0.8,0.4);
+      \node[anchor=west, font=\scriptsize] at (0.9,0.4) {dwutorowy};
+      \draw[sgl] (0,0.0) -- (0.8,0.0);
+      \node[anchor=west, font=\scriptsize] at (0.9,0.0) {jednotorowy};
+      \node[anchor=west, font=\scriptsize] at (0.0,-0.4)
+        {liczby: \vmax\ [km/h]};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{Topologia sieci referencyjnej. Wrocław Główny (WRO, zaznaczony
+  pogrubieniem) pełni rolę węzła, z którego rozchodzą się cztery relacje.
+  Czterej z pięciu szlaków są dwutorowe; jedynie odcinek Świdnica–Wałbrzych
+  jest jednotorowy (linia czerwona) i ma najniższą prędkość maksymalną.}
+  \label{fig:siec}
+\end{figure}
+
+\Cref{fig:siec} przedstawia układ sieci. Topologia ma charakter gwiazdy
+(drzewa) zakorzenionej we Wrocławiu: jedyną stacją pośrednią jest Świdnica,
+przez którą przebiega relacja do Wałbrzycha. Tym samym sieć nie zawiera cykli,
+a trasowanie jest jednoznaczne — pociągi poruszają się po z góry zadanych
+trasach, co uzasadnia rezygnację z algorytmów wyszukiwania ścieżek
+(\Cref{ch:architektura}).
+
+\subsection{Tabor i rozkład jazdy}
+
+W scenariuszu uruchamia się sześć pociągów, po jednym lub dwa na każdej relacji.
+\Cref{tab:pociagi} podaje ich oznaczenia, relacje, czas wjazdu (parametr
+\code{start\_frame}, liczony w minutach symulacji od chwili zerowej) oraz
+planowy czas przejazdu \Tc, wyznaczony z geometrii trasy wzorem przypomnianym
+poniżej:
+\begin{equation}\label{eq:tc-wyniki}
+  \Tc = \ceil*{\,\Bigl(\sum_{t\in\text{trasa}}
+        \frac{\operatorname{dist}(t)}{\vmax(t)}\cdot 60\Bigr)\cdot
+        (\text{back\_and\_forth}+1)\,}.
+\end{equation}
+We wszystkich pociągach scenariusza \code{back\_and\_forth}~$=0$ (przejazd
+jednokierunkowy bez nawrotu), zatem mnożnik w \eqref{eq:tc-wyniki} jest równy
+jedności.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Pociągi scenariusza referencyjnego. \Tc\ obliczone wzorem
+  \eqref{eq:tc-wyniki} na podstawie długości i prędkości szlaków
+  z \Cref{tab:szlaki}.}
+  \label{tab:pociagi}
+  \begin{tabular}{llrr}
+    \toprule
+    Oznaczenie & Relacja & \code{start\_frame} [min] & \Tc\ [min] \\
+    \midrule
+    KD66001 & WRO\,$\to$\,WALB & 0  & 224 \\
+    KD66005 & WRO\,$\to$\,WALB & 30 & 224 \\
+    KD69210 & WRO\,$\to$\,LEG  & 5  & 80  \\
+    KD69214 & WRO\,$\to$\,LEG  & 45 & 80  \\
+    IC81100 & WRO\,$\to$\,OPL  & 10 & 115 \\
+    KD67320 & WRO\,$\to$\,RAW  & 20 & 94  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Najdłuższy planowy czas przejazdu mają pociągi relacji wałbrzyskiej
+(\Tc{}~$\approx 224$~min), co wynika z połączenia dwóch szlaków, w tym powolnego
+odcinka jednotorowego. Pary pociągów na tej samej relacji (KD66001/KD66005 oraz
+KD69210/KD69214) wjeżdżają w odstępie 30 i 40 minut, dzięki czemu na każdym
+korytarzu w pewnych przedziałach czasu współwystępują dwa pociągi — to warunek
+konieczny zaistnienia propagacji wtórnej (knock-on), gdyż kaskada opóźnień
+dotyka pociągów obecnych jednocześnie na tym samym szlaku
+\cite{YuanHansen2007, Goverde2010}.
+
+\subsection{Typy opóźnień}
+
+Scenariusz aktywuje cztery typy opóźnień, dobranych tak, by reprezentowały
+jakościowo różne mechanizmy zakłóceń (pełna semantyka osi wyzwalanie–wielkość–
+propagacja–reżim w \Cref{ch:model}). \Cref{tab:typy} podsumowuje ich parametry.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Typy opóźnień w scenariuszu stochastycznym. Skróty osi: wyzwalanie
+  (mechanizm i intensywność hazardu), wielkość (rozkład próbkowanej długości),
+  propagacja (etapy kaskady).}
+  \label{tab:typy}
+  \footnotesize
+  \begin{tabular}{llll}
+    \toprule
+    Kod & Wyzwalanie & Wielkość & Propagacja \\
+    \midrule
+    AL   & \code{per\_train\_minute}, $r=0{,}0009$
+         & \Lognormal(3{,}4;\,0{,}6)
+         & ułamki 0{,}143 / 0{,}071 \\
+    WCZ  & \code{per\_track\_km\_minute}, $r=4{,}5\!\cdot\!10^{-6}$
+         & \WYP{} $\cdot$ \Lognormal(4{,}0;\,0{,}7)
+         & ułamki 0{,}083 / 0{,}042 \\
+    ZWA  & \code{per\_train\_minute}, $r=0{,}02$ (+ reżim)
+         & \Exponential(9)
+         & const 1 \\
+    ASRK & \Bernoulli(0{,}04;\,r{=}10)
+         & \Gammadist(2;\,3)
+         & ułamek 0{,}5 / const 0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Trzy z czterech typów wykorzystują wyzwalanie zależne od \emph{ekspozycji}: AL
+i ZWA skalują się z liczbą pociągów w ruchu (na pociągo-minutę), a WCZ — z sumą
+pociągo-kilometrów (na pociągo-km-minutę). Oznacza to, że intensywność
+zakłóceń rośnie wraz z obciążeniem sieci, co odróżnia model od globalnego rzutu
+oryginału (\Cref{ch:tlo}) i jest zgodne z obserwacją, że zapadalność zdarzeń
+zakłócających skaluje się z eksploatacją \cite{Higgins1998, BukerSeybold2012}.
+Typ ZWA dodatkowo podlega \emph{reżimowi} pogodowemu: wyzwala się wyłącznie
+w trakcie epizodów (procesu on/off o czasie trwania \Exponential(180)~min),
+co wprowadza korelację czasową zakłóceń — zjawisko klastrowania znane
+z literatury propagacji stochastycznej \cite{MeesterMuns2007, BukerSeybold2012}.
+Wielkości wszystkich czterech typów są \emph{próbkowane} z rozkładów o dodatnim
+nośniku (lognormalny, wykładniczy, gamma); rozkłady lognormalny i wykładniczy
+mają cięższe ogony niż rozkład normalny, co jest źródłem ryzyka ogonowego
+analizowanego w \Cref{sec:ogon} \cite{BriggsBeck2007, Yuan2006, JohnsonKotz1994}.
+
+\section{Pojedynczy przebieg i wykres ruchu}\label{sec:przebieg}
+
+Przed analizą masową rozważmy pojedynczy, w pełni zdeterminowany przebieg
+symulacji, który pozwala prześledzić mechanikę propagacji „na żywo''. Przebieg
+wykonano dla ziarna \code{seed=7} z włączoną rejestracją trajektorii
+(parametr \code{record\_trajectories}), co umożliwia eksport klasycznego
+\emph{wykresu ruchu pociągów} (Bildfahrplanu) — diagramu czas–droga stosowanego
+w analizie eksploatacji kolei \cite{HansenPachl2014, Pachl2021}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/train-graph-walb.png}
+  \caption{Wykres ruchu pociągów dla korytarza Wrocław\,$\to$\,Wałbrzych,
+  przebieg \code{seed=7}. Oś pozioma — czas [min], oś pionowa — dystans
+  skumulowany wzdłuż trasy [km]. Poziome linie odpowiadają stacjom (WRO, SWI,
+  WALB). Każda polilinia to jeden pociąg. Widoczny poziomy „schodek'' na linii
+  czerwonego pociągu w pobliżu Świdnicy to postój wymuszony opóźnieniem; zmiana
+  nachylenia za Świdnicą odzwierciedla wejście na powolny, jednotorowy odcinek
+  do Wałbrzycha.}
+  \label{fig:wykres-ruchu}
+\end{figure}
+
+\Cref{fig:wykres-ruchu} przedstawia wykres ruchu dla korytarza wałbrzyskiego.
+Sposób odczytu diagramu jest następujący \cite{HansenPachl2014}:
+\begin{itemize}
+  \item \textbf{Ukos (odcinek pochyły)} oznacza jazdę. Nachylenie linii to
+    prędkość pociągu: im bardziej stromo, tym szybciej. Na odcinku
+    Wrocław–Świdnica (\vmax{}~$=120$~km/h) linie są wyraźnie bardziej strome niż
+    na odcinku Świdnica–Wałbrzych (\vmax{}~$=80$~km/h).
+  \item \textbf{Zmiana nachylenia} przy Świdnicy uwidacznia przejście z szybkiego,
+    dwutorowego szlaku na powolny, jednotorowy odcinek do Wałbrzycha. Polilinia
+    „łamie się'', stając się bardziej pozioma — bezpośrednia, wizualna
+    konsekwencja niższej \vmax\ z \Cref{tab:szlaki}.
+  \item \textbf{Schodek (odcinek poziomy)} oznacza postój: czas płynie, lecz
+    dystans nie rośnie, gdyż \code{current\_delay}~$>0$ i pociąg czeka
+    (\Cref{ch:model}). Na rozważanym przebiegu schodek pojawia się na linii
+    czerwonego pociągu w pobliżu Świdnicy — to zarejestrowane zdarzenie
+    opóźnienia.
+\end{itemize}
+Przecięcia polilinii dwóch pociągów odpowiadałyby mijankom lub wyprzedzeniom;
+na dwutorowych szlakach nie stanowią konfliktu, natomiast na odcinku
+jednotorowym byłyby fizycznie niedopuszczalne i wskazywałyby na konieczność
+krzyżowania na posterunku — niuans, którego uproszczony model ruchu DDS nie
+rozstrzyga jawnie (por. ograniczenia w \Cref{ch:dyskusja}).
+
+Statystyki tego konkretnego przebiegu (\code{seed=7}) są łagodne: wszystkie
+6~pociągów ukończyło bieg (6/6 Finished, brak anulowań), a percentyle opóźnień
+istotnych wyniosły P50~$=22$, P90~$=33$, P95~$=35$ oraz P99~$=36$~min. Przebieg
+ten reprezentuje zatem „spokojny dzień'' eksploatacyjny — pojedyncza realizacja
+procesu losowego, w której nie wystąpiło żadne zdarzenie o dużej wielkości.
+Wniosek metodyczny jest istotny: na podstawie jednej realizacji nie sposób
+wnioskować o ryzyku ogonowym, gdyż zdarzenia rzadkie i duże z definicji rzadko
+ujawniają się w pojedynczym przebiegu \cite{LawSim2015}. Stąd konieczność
+eksperymentu Monte Carlo opisanego w kolejnej sekcji.
+
+\section{Analiza Monte Carlo: rozkład empiryczny}\label{sec:mc}
+
+\subsection{Plan eksperymentu}
+
+Przeprowadzono eksperyment Monte Carlo obejmujący $N=2000$ niezależnych
+przebiegów scenariusza stochastycznego. Każdy przebieg używa odrębnego ziarna
+generatora z ciągu \code{base\_seed}, \code{base\_seed}$+1$, \dots,
+\code{base\_seed}$+N-1$ (tutaj \code{base\_seed}~$=0$), a przebiegi wykonywane
+są równolegle (biblioteka \code{rayon}), przy czym każdy dysponuje własną,
+niezależną instancją symulacji i generatora \code{StdRng} (\Cref{ch:implementacja}).
+Konstrukcja ta zapewnia statystyczną niezależność powtórzeń, wymaganą do
+poprawnej analizy wyjścia symulacji \cite{LawSim2015, RobertCasella2004}, przy
+jednoczesnym zachowaniu pełnej reprodukowalności (ten sam \code{base\_seed}
+zawsze daje ten sam zestaw wyników). Z każdego przebiegu zbierano
+\emph{opóźnienia istotne}, czyli opóźnienia całkowite pociągów ukończonych
+o wartości nie mniejszej niż \code{min\_stat\_delay}~$=5$~min — próg zgodny
+z klasyfikacją UTK, która drobne odchylenia traktuje jako nieistotne
+\cite{UTK2023}. Opóźnienia istotne ze wszystkich przebiegów scalono w jedną
+pulę, traktowaną jako próba z populacji opóźnień generowanych przez scenariusz.
+
+\subsection{Rozkład empiryczny i percentyle}
+
+Pula zawiera $n=4505$ opóźnień istotnych. \Cref{tab:percentyle} zestawia jej
+statystyki opisowe oraz percentyle, stanowiące podstawowe miary ryzyka
+ogonowego \cite{Yuan2006}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Statystyki opisowe i percentyle puli opóźnień istotnych
+  ($n=4505$, $N=2000$ przebiegów, \code{base\_seed}=0). Percentyle wyznaczone
+  interpolacją liniową na posortowanej próbie (\Cref{ch:model}).}
+  \label{tab:percentyle}
+  \begin{tabular}{lr}
+    \toprule
+    Miara & Wartość [min] \\
+    \midrule
+    Liczność $n$        & 4505 \\
+    Średnia             & 52,2 \\
+    Mediana (P50)       & 31   \\
+    P90                 & 122  \\
+    P95                 & 172  \\
+    P99                 & 333  \\
+    Maksimum            & 500  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig_distribution.pdf}
+  \caption{Rozkład empiryczny puli opóźnień istotnych ($n=4505$): histogram
+  oraz dystrybuanta empiryczna z zaznaczonymi markerami percentyli P95 i P99.
+  Wyraźna prawostronna skośność i długi prawy ogon są charakterystyczne dla
+  rozkładów opóźnień kolejowych \cite{BriggsBeck2007, Yuan2006}.}
+  \label{fig:rozklad}
+\end{figure}
+
+Z \Cref{tab:percentyle} oraz \Cref{fig:rozklad} wyłania się obraz rozkładu
+silnie prawostronnie skośnego. Najbardziej wymownym wskaźnikiem jest relacja
+między medianą a średnią: mediana wynosi 31~min, podczas gdy średnia 52,2~min,
+a więc o ponad 68\% wyższa. W rozkładzie symetrycznym obie miary pokrywałyby
+się; przewaga średniej nad medianą jest klasyczną sygnaturą skośności
+dodatniej i dominującego wpływu nielicznych, lecz dużych obserwacji
+\cite{JohnsonKotz1994}. Innymi słowy: typowy pociąg dotknięty opóźnieniem traci
+około pół godziny, lecz średnia podbijana jest przez mniejszość zdarzeń
+katastrofalnych.
+
+Rozważmy progresję percentyli. Przejście od P50 do P90 to wzrost z 31 do
+122~min (czterokrotny), od P90 do P95 — do 172~min, a od P95 do P99 — aż do
+333~min. Kolejne, coraz wyższe kwantyle rosną zatem coraz szybciej: różnica
+$\text{P99}-\text{P95}=161$~min jest większa niż cały zakres
+$\text{P95}-\text{P50}=141$~min. Taka „rozbieżność'' górnych percentyli jest
+miarą grubości ogona; dla rozkładu o lekkim (np. wykładniczym) ogonie odstępy
+te rosłyby znacznie wolniej. Górnym ograniczeniem jest maksimum 500~min, co nie
+jest przypadkiem: odpowiada progowi anulowania \code{cancel\_delay\_threshold}
+(\Cref{ch:model}), powyżej którego pociąg zostaje usunięty z ruchu jako
+odwołany. Maksimum w puli ukończonych pociągów jest więc z konstrukcji ucięte
+na poziomie progu anulowania — obserwacja ważna przy interpretacji najwyższych
+kwantyli.
+
+\begin{przyklad}
+Aby zinterpretować górny percentyl w kategoriach eksploatacyjnych, rozważmy
+flotę 1000 zdarzeń opóźnieniowych w skali sezonu. Z definicji percentyla P99
+około dziesięciu z nich (1\%) przekroczy 333~min, czyli ponad pięć i pół
+godziny. To właśnie te nieliczne zdarzenia, a nie typowe kilkunastominutowe
+odchylenia, generują zatory wtórne, wymuszają odwołania i dominują w bilansie
+punktualności. Planowanie odporne na zakłócenia musi zatem celować w ogon
+rozkładu, nie w jego środek \cite{Medeossi2011, Cui2016calibration}.
+\end{przyklad}
+
+\section{Ciężki ogon i ryzyko ogonowe}\label{sec:ogon}
+
+Skośność rozkładu sygnalizuje obecność ciężkiego ogona, lecz jego najczytelniejszym
+dowodem jest \emph{funkcja przeżycia} (komplementarna dystrybuanta)
+$\bar F(x)=\Pr(X>x)=1-F(x)$ przedstawiona w skali półlogarytmicznej.
+
+\begin{definicja}\label{def:przezycie}
+\emph{Funkcją przeżycia} zmiennej losowej $X$ opisującej opóźnienie nazywamy
+\[
+  \bar F(x) \;=\; \Pr(X > x) \;=\; 1 - F(x), \qquad x \ge 0,
+\]
+gdzie $F$ jest dystrybuantą. Wartość $\bar F(x)$ to prawdopodobieństwo, że
+losowo wybrane opóźnienie przekroczy poziom $x$.
+\end{definicja}
+
+\begin{uwaga}
+Dla rozkładu wykładniczego $\bar F(x)=e^{-\lambda x}$, zatem $\ln\bar F(x)=
+-\lambda x$ jest funkcją \emph{liniową} $x$ — na wykresie półlogarytmicznym
+(oś pionowa logarytmiczna) ogon wykładniczy jest linią prostą o nachyleniu
+$-\lambda$. Ogon \emph{cięższy} niż wykładniczy (subwykładniczy, jak ogon
+rozkładu lognormalnego) wygina się ku górze ponad tę prostą: prawdopodobieństwo
+przekroczenia dużych wartości opada wolniej niż wykładniczo
+\cite{JohnsonKotz1994, BriggsBeck2007}. Wykres półlogarytmiczny funkcji
+przeżycia jest więc prostym testem graficznym grubości ogona.
+\end{uwaga}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig_tail.pdf}
+  \caption{Empiryczna funkcja przeżycia $\bar F(x)=\Pr(X>x)$ puli opóźnień
+  istotnych w skali półlogarytmicznej (oś pionowa logarytmiczna). Wypukły,
+  powoli opadający kształt — zamiast prostej oczekiwanej dla ogona wykładniczego
+  — świadczy o ciężkim, subwykładniczym ogonie rozkładu opóźnień
+  \cite{BriggsBeck2007}.}
+  \label{fig:ogon}
+\end{figure}
+
+\Cref{fig:ogon} przedstawia empiryczną funkcję przeżycia. Krzywa nie jest
+prostą: opada wolno i pozostaje istotnie powyżej zera dla dużych $x$, co
+oznacza, że prawdopodobieństwo bardzo dużych opóźnień jest niezaniedbywalne.
+Jest to graficzne potwierdzenie ciężkiego ogona, zgodne z ustaleniami
+empirycznymi dla rzeczywistych danych kolejowych, gdzie rozkłady opóźnień
+opisywano funkcjami q-wykładniczymi i innymi rozkładami o cięższych ogonach niż
+wykładniczy \cite{BriggsBeck2007, Yuan2006}.
+
+Mechanizm powstawania ciężkiego ogona w modelu DDS jest dwuczłonowy. Po pierwsze,
+\emph{wielkości} pierwotne są próbkowane z rozkładów grubościennych: lognormalnego
+(AL, WCZ) i wykładniczego (ZWA). Rozkład lognormalny jest klasycznym przykładem
+rozkładu subwykładniczego — jego ogon przewyższa każdy wykładniczy
+\cite{JohnsonKotz1994}. Po drugie, \emph{propagacja} wtórna powiela pierwotne
+opóźnienie na kolejne pociągi obecne na szlaku, akumulując opóźnienia
+i wydłużając efektywny ogon zagregowanego rozkładu opóźnień całkowitych
+\cite{YuanHansen2007, Goverde2010, MeesterMuns2007}. Reżim pogodowy (typ ZWA)
+dodatkowo grupuje zdarzenia w epizody, co czasowo zagęszcza zakłócenia i sprzyja
+nakładaniu się ich skutków.
+
+\begin{uwaga}[Implikacje dla zarządzania ryzykiem]
+Ciężki ogon oznacza, że miary skupienia (średnia, mediana) są niewystarczające
+do oceny niezawodności sieci: rzadkie zdarzenia o dużej wielkości dominują w
+ryzyku, mimo że niemal nie zmieniają mediany. Adekwatnymi wskaźnikami stają się
+górne percentyle (P95, P99) oraz prawdopodobieństwa przekroczenia progów,
+analogicznie do miar typu wartość zagrożona stosowanych w zarządzaniu ryzykiem
+\cite{BriggsBeck2007}. Implikacją praktyczną jest, że rezerwy czasowe w rozkładzie
+jazdy i strategie dyspozytorskie powinny być wymiarowane pod kątem ogona,
+a nie wartości typowej \cite{Medeossi2011, Cui2016calibration}.
+\end{uwaga}
+
+\section{Rozkład próbkowy średniej i niepewność estymaty}\label{sec:srednia}
+
+Pula opóźnień istotnych łączy obserwacje ze wszystkich przebiegów, lecz nie
+informuje o tym, jak bardzo wynik waha się \emph{między} przebiegami. Aby ocenić
+tę zmienność, dla każdego z $N=2000$ przebiegów obliczono \emph{średnie
+opóźnienie istotne w przebiegu}, otrzymując $N$ realizacji estymatora średniej.
+Ich rozkład — rozkład próbkowy średniej — przedstawia \Cref{fig:mc-srednia}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig_mc_mean.pdf}
+  \caption{Rozkład próbkowy średniego opóźnienia istotnego na przebieg
+  ($N=2000$ przebiegów Monte Carlo). Średnia z próbkowanych średnich wynosi
+  47,5~min przy odchyleniu standardowym 44,6~min, co świadczy o znacznej
+  zmienności wyniku między pojedynczymi realizacjami scenariusza.}
+  \label{fig:mc-srednia}
+\end{figure}
+
+Rozkład próbkowy ma średnią $\bar X = 47{,}5$~min oraz odchylenie standardowe
+$s = 44{,}6$~min, przy rozpiętości od 0 do 362~min. Pierwsza obserwacja jest
+uderzająca: odchylenie standardowe średniej w przebiegu jest niemal równe samej
+średniej (współczynnik zmienności $s/\bar X \approx 0{,}94$). Oznacza to, że
+średnie opóźnienie obliczone z pojedynczego przebiegu jest estymatorem bardzo
+niestabilnym — jeden „spokojny dzień'' (jak przebieg \code{seed=7}
+z \Cref{sec:przebieg}, gdzie średnia była niska) i jeden „dzień
+katastrofalny'' różnią się o rzędy wielkości. Potwierdza to wniosek z
+\Cref{sec:przebieg}: pojedyncza realizacja nie jest miarodajna, a wnioskowanie
+o charakterystykach scenariusza wymaga replikacji \cite{LawSim2015}.
+
+\subsection{Przedział ufności dla średniej opóźnienia}
+
+Dysponując $N=2000$ niezależnymi realizacjami średniej w przebiegu, można
+skonstruować przedział ufności dla oczekiwanego średniego opóźnienia metodą
+replikacji \cite{LawSim2015, RobertCasella2004}. Niech $Y_1,\dots,Y_N$ oznaczają
+średnie opóźnienia w kolejnych przebiegach. Estymator błędu standardowego średniej
+z replikacji to
+\begin{equation}\label{eq:se}
+  \widehat{\mathrm{SE}}(\bar Y) \;=\; \frac{s}{\sqrt{N}},
+\end{equation}
+gdzie $s$ jest odchyleniem standardowym z próby $\{Y_i\}$. Podstawiając
+$s=44{,}6$~min oraz $N=2000$:
+\[
+  \widehat{\mathrm{SE}}(\bar Y)
+  \;=\; \frac{44{,}6}{\sqrt{2000}}
+  \;\approx\; \frac{44{,}6}{44{,}72}
+  \;\approx\; 0{,}997 \ \text{min}.
+\]
+Dla dużego $N$ rozkład średniej $\bar Y$ jest w przybliżeniu normalny
+(centralne twierdzenie graniczne \cite{Ross2014}), zatem przybliżony
+95-procentowy przedział ufności dla oczekiwanego średniego opóźnienia wynosi
+\begin{equation}\label{eq:ci}
+  \bar Y \pm 1{,}96\cdot\widehat{\mathrm{SE}}(\bar Y)
+  \;=\; 47{,}5 \pm 1{,}96\cdot 0{,}997
+  \;=\; 47{,}5 \pm 1{,}95
+  \;\approx\; [\,45{,}6;\ 49{,}5\,]\ \text{min}.
+\end{equation}
+
+\begin{uwaga}
+Należy starannie odróżnić dwie wielkości. Odchylenie standardowe $s=44{,}6$~min
+opisuje \emph{zmienność wyniku pojedynczego przebiegu} — jest miarą tego, jak
+bardzo poszczególne dni eksploatacyjne różnią się między sobą. Błąd standardowy
+$\widehat{\mathrm{SE}}\approx 1{,}0$~min opisuje natomiast \emph{precyzję estymaty
+wartości oczekiwanej} uzyskanej z 2000 przebiegów. Pierwsza wielkość mówi
+o ryzyku eksploatacyjnym i nie maleje przy zwiększaniu liczby replikacji; druga
+maleje jak $1/\sqrt{N}$ i odzwierciedla wyłącznie dokładność estymatora
+\cite{LawSim2015}. Mylenie ich prowadziłoby do błędnego wniosku, że scenariusz
+jest „stabilny'', podczas gdy stabilna jest jedynie estymata jego średniej.
+\end{uwaga}
+
+Wąski przedział ufności \eqref{eq:ci} potwierdza, że $N=2000$ replikacji
+wystarcza do precyzyjnej estymacji \emph{wartości oczekiwanej} średniego
+opóźnienia. Jednocześnie szeroki rozkład próbkowy z \Cref{fig:mc-srednia}
+przypomina, że sama wartość oczekiwana jest niepełnym opisem — pełen obraz daje
+dopiero łączna analiza rozkładu empirycznego (\Cref{sec:mc}), ogona
+(\Cref{sec:ogon}) i rozkładu próbkowego. Warto odnotować, że odwołania pociągów
+są w tym scenariuszu rzadkie: średnio 0,01 odwołania na przebieg, czyli mniej
+więcej jeden odwołany pociąg na sto symulowanych dni. Rzadkość ta jest spójna
+z obrazem ciężkiego ogona, w którym przekroczenie progu anulowania (500~min)
+jest zdarzeniem ekstremalnym, lecz nie niemożliwym.
+
+\section{Interpretacja jakościowa: ekspozycja i reżim pogodowy}\label{sec:interpretacja}
+
+Uzyskane wyniki ilościowe znajdują naturalne wyjaśnienie w dwóch mechanizmach
+modelu, których konsekwencje warto omówić jakościowo.
+
+\paragraph{Ekspozycja.}
+Trzy z czterech typów opóźnień wyzwalają się proporcjonalnie do ekspozycji:
+liczby pociągów w ruchu (AL, ZWA) lub sumy pociągo-kilometrów (WCZ). W ujęciu
+procesu Poissona oznacza to, że oczekiwana liczba zdarzeń w jednostce czasu jest
+proporcjonalna do bieżącego obciążenia sieci \cite{Ross2014}. W praktyce
+prowadzi to do nieliniowego sprzężenia zwrotnego: opóźniony pociąg pozostaje
+w ruchu dłużej (rośnie jego \code{frames\_of\_existence}), zwiększając przez to
+ekspozycję i prawdopodobieństwo kolejnych zdarzeń — zarówno dla siebie, jak i dla
+innych pociągów współdzielących szlak. Mechanizm ten odróżnia model DDS od
+modeli z globalnym, stałym hazardem i jest zgodny z obserwacją, że knock-on
+delays narastają wraz z wykorzystaniem przepustowości \cite{YuanHansen2007,
+Higgins1998}. Szczególną rolę odgrywa przy tym odcinek jednotorowy Świdnica–
+Wałbrzych: jego niska prędkość wydłuża czas przejazdu (zwiększając ekspozycję na
+pociągo-minutę), a operator \WYP{} podwaja wielkość zdarzeń WCZ, czyniąc relację
+wałbrzyską najbardziej narażoną w całej sieci. Nieprzypadkowo to właśnie na tym
+korytarzu zilustrowano propagację w \Cref{sec:przebieg}.
+
+\paragraph{Reżim pogodowy i klastrowanie.}
+Typ ZWA modeluje zakłócenia pogodowe jako proces on/off: epizody o czasie
+trwania \Exponential(180)~min rozpoczynają się z małym prawdopodobieństwem na
+minutę, a poza nimi hazard pogodowy jest zerowy. Taka konstrukcja łamie
+założenie niezależności zdarzeń w czasie, wprowadzając \emph{klastrowanie}:
+opóźnienia pogodowe nie są rozproszone równomiernie, lecz skupiają się w
+epizodach, podczas których wiele pociągów jednocześnie doświadcza zakłóceń
+\cite{MeesterMuns2007, BukerSeybold2012}. Konsekwencją statystyczną jest
+pogrubienie ogona rozkładu zagregowanego: nakładanie się skorelowanych zdarzeń
+generuje sumaryczne opóźnienia większe, niż wynikałoby z modelu niezależnego
+o tej samej średniej intensywności. Klastrowanie jest zatem drugim — obok
+grubościennych rozkładów wielkości — źródłem ciężkiego ogona zaobserwowanego
+w \Cref{sec:ogon}. Z perspektywy eksploatacyjnej odpowiada to znanemu zjawisku
+„dni pogodowych'', w których cała sieć pracuje w trybie zaburzonym, a opóźnienia
+kumulują się szybciej, niż sugerowałyby długoterminowe średnie
+\cite{BukerSeybold2012}.
+
+\paragraph{Synteza.}
+Łącząc oba mechanizmy, otrzymujemy spójne wyjaśnienie obserwowanego profilu
+ryzyka. Typowy przebieg jest spokojny (mediana 31~min, przebieg \code{seed=7}
+wręcz łagodny), gdyż w większości okien czasowych żaden epizod pogodowy nie
+trwa, a ekspozycja generuje niewiele zdarzeń. Sporadycznie jednak zbieg epizodu
+pogodowego, dużej próbki z rozkładu lognormalnego oraz propagacji na zatłoczonym
+korytarzu wałbrzyskim produkuje opóźnienia rzędu kilkuset minut, sięgające progu
+anulowania. To właśnie ta mniejszość zdarzeń kształtuje średnią (52,2~min wobec
+mediany 31~min) i górne percentyle (P99~$=333$~min). Model DDS odtwarza więc
+jakościowo kluczową cechę rzeczywistych sieci kolejowych: rozkład opóźnień jest
+silnie niesymetryczny, a ryzyko skupia się w ogonie, którego adekwatny opis
+wymaga zarówno grubościennych rozkładów wielkości, jak i czasowo-przestrzennej
+korelacji zakłóceń \cite{Yuan2006, BriggsBeck2007, MeesterMuns2007}.

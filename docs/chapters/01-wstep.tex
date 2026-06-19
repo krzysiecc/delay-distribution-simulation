@@ -1,0 +1,229 @@
+\chapter{Wstęp}\label{ch:wstep}
+
+\section{Problematyka opóźnień w transporcie kolejowym}
+\label{sec:wstep-problematyka}
+
+Punktualność jest jedną z podstawowych miar jakości usługi przewozowej w transporcie
+kolejowym i zarazem jednym z najtrudniejszych do utrzymania jej parametrów. Kolej, w odróżnieniu
+od transportu indywidualnego, jest systemem silnie współdzielonym: pojazdy poruszają się po
+wspólnej, ograniczonej infrastrukturze, wedle wcześniej ustalonego rozkładu jazdy, a ich ruch
+podlega rygorowi sygnalizacji i następstwa pociągów. W takim systemie pojedyncze, lokalne
+zakłócenie rzadko pozostaje lokalne. Opóźnienie jednego pociągu — wywołane na przykład awarią
+pojazdu, zdarzeniem na szlaku czy ekstremalnym zjawiskiem pogodowym — może zostać przeniesione na
+inne pociągi korzystające z tej samej infrastruktury lub powiązane z nim relacjami obiegu taboru i
+drużyn. Zjawisko to, określane mianem propagacji opóźnień, sprawia, że ocena niezawodności rozkładu
+jazdy nie może ograniczać się do analizy izolowanych zdarzeń, lecz wymaga ujęcia całej sieci jako
+układu sprzężonego \cite{HansenPachl2014,Pachl2021}.
+
+Skala zjawiska jest znacząca zarówno w wymiarze eksploatacyjnym, jak i ekonomicznym. Opóźnienia
+przekładają się na utratę zaufania pasażerów, konieczność utrzymywania rezerw czasowych i taborowych,
+kary umowne wynikające z umów o świadczenie usług publicznych, a w skrajnych przypadkach na
+odwołania połączeń. W Polsce sprawozdawczość dotycząca punktualności prowadzona jest przez Urząd
+Transportu Kolejowego, który publikuje cykliczne raporty o funkcjonowaniu rynku przewozów kolejowych
+\cite{UTK2023}. Zgodnie z przyjętą tam metodyką znaczenie ma nie samo wystąpienie opóźnienia, lecz
+jego wielkość: niewielkie odchylenia od rozkładu (rzędu kilku minut) traktowane są jako mieszczące
+się w normalnej zmienności eksploatacyjnej, podczas gdy dopiero opóźnienia przekraczające ustalony
+próg wpływają na wskaźniki punktualności. W niniejszej pracy przyjęto analogiczną konwencję:
+opóźnienia poniżej progu \(\text{\code{min\_stat\_delay}}\) (domyślnie \num{5} minut) są rejestrowane,
+lecz wyłączane z agregatów statystycznych, co odzwierciedla klasyfikację stosowaną przez regulatora
+\cite{UTK2023}.
+
+\subsection{Opóźnienia pierwotne i wtórne}
+\label{sec:wstep-pierwotne-wtorne}
+
+W literaturze eksploatacji kolei utrwalił się podział opóźnień na dwie kategorie
+\cite{HansenPachl2014,Goverde2010}. \emph{Opóźnienia pierwotne} (ang. \emph{primary delays}) to
+bezpośredni skutek zakłóceń zewnętrznych wobec rozkładu: awarii taboru lub infrastruktury, zdarzeń
+losowych na szlaku, wydłużonego postoju, warunków atmosferycznych czy działań osób trzecich. Mają
+one charakter egzogeniczny — pojawiają się niezależnie od stanu pozostałych pociągów. \emph{Opóźnienia
+wtórne} (ang. \emph{secondary} lub \emph{knock-on delays}), nazywane też opóźnieniami następczymi,
+powstają endogenicznie: są konsekwencją tego, że opóźniony pociąg zajmuje zasób (odcinek szlaku,
+peron, drogę przebiegu), z którego planowo miały skorzystać inne pociągi, zmuszając je do oczekiwania
+\cite{YuanHansen2007,Higgins1998}.
+
+\begin{uwaga}
+Rozróżnienie to ma kluczowe znaczenie modelowe. Opóźnienia pierwotne można traktować jako wejściowy
+strumień losowy o pewnym rozkładzie częstości i wielkości, podczas gdy opóźnienia wtórne są
+\emph{deterministyczną funkcją} stanu sieci i reguł następstwa pociągów. W konsekwencji ten sam
+rozkład zakłóceń pierwotnych może prowadzić do diametralnie różnych skutków sieciowych w zależności
+od gęstości ruchu, liczby torów na szlaku i wzajemnego ułożenia tras
+\cite{Goverde2010,BukerSeybold2012}.
+\end{uwaga}
+
+Intuicja stojąca za propagacją jest następująca. Rozważmy szlak jednotorowy, po którym kursuje kilka
+pociągów w bliskim następstwie. Jeśli pierwszy z nich zostanie zatrzymany na skutek zakłócenia
+pierwotnego, kolejne — nie mogąc go wyprzedzić ani ominąć — dziedziczą część jego opóźnienia. Im
+mniej rezerwy przepustowości pozostaje w rozkładzie, tym większa część zakłócenia pierwotnego
+„przelewa się" na pociągi następne, a kaskada może objąć znaczny fragment sieci, zanim wygaśnie
+\cite{YuanHansen2007,MeesterMuns2007}. Co istotne, podatność na propagację rośnie wraz z obciążeniem
+infrastruktury, a samo zjawisko ma naturę nieliniową: niewielki wzrost natężenia ruchu może
+skokowo zwiększyć wrażliwość systemu na zakłócenia.
+
+\section{Motywacja: dlaczego symulacja i analiza rozkładowa}
+\label{sec:wstep-motywacja}
+
+Analityczne wyznaczenie rozkładu opóźnień w sieci kolejowej jest zadaniem trudnym. Modele oparte na
+algebrze max-plus pozwalają wprawdzie na elegancką analizę stabilności i propagacji w ujęciu
+deterministycznym \cite{Goverde2007maxplus,Heidergott2006maxplus}, jednak uwzględnienie pełnej
+stochastyki zakłóceń — losowej częstości zdarzeń, losowej wielkości każdego z nich oraz korelacji
+czasowej (na przykład utrzymujących się warunków pogodowych) — szybko wyprowadza problem poza zakres
+postaci zamkniętych. Rozkłady opóźnień obserwowane w praktyce są przy tym wyraźnie
+niesymetryczne i \emph{ciężkoogonowe}: większość pociągów jest punktualna lub opóźniona nieznacznie,
+ale niewielka ich frakcja notuje opóźnienia wielokrotnie przewyższające średnią
+\cite{BriggsBeck2007,Yuan2006}. Briggs i Beck wykazali, że empiryczne rozkłady opóźnień dobrze
+opisują funkcje \(q\)-wykładnicze o wyraźnym ogonie potęgowym \cite{BriggsBeck2007}, co czyni
+wartość oczekiwaną miarą dalece niewystarczającą.
+
+\begin{uwaga}
+Sednem motywacji niniejszej pracy jest spostrzeżenie, że \emph{średnia opóźnienia jest miarą
+myląco optymistyczną}. Dla rozkładu o ciężkim ogonie ryzyko operacyjne — prawdopodobieństwo
+wystąpienia opóźnień skrajnie dużych, prowadzących do odwołań i utraty obiegów — koncentruje się w
+ogonie rozkładu, którego średnia praktycznie nie odzwierciedla. Adekwatnymi miarami ryzyka są zatem
+wysokie percentyle (P95, P99) oraz maksimum, analogicznie do miar ryzyka stosowanych w finansach i
+inżynierii niezawodności \cite{JohnsonKotz1994}.
+\end{uwaga}
+
+Ilustruje to wprost wynik empiryczny uzyskany dla przykładu referencyjnego (zob.
+\cref{ch:wyniki}). W eksperymencie Monte Carlo obejmującym \num{2000} niezależnych przebiegów pula
+istotnych opóźnień liczyła \num{4505} obserwacji o \emph{średniej zaledwie \num{52,2} minuty}, lecz
+mediana wynosiła \num{31} minut, a percentyl P95 — aż \num{172} minuty, P99 — \num{333} minuty, przy
+maksimum \num{500} minut (próg odwołania). Średnia leży więc znacznie poniżej percentyla P90
+(\num{122} min); planowanie rezerw na podstawie samej średniej skutkowałoby systematycznym
+niedoszacowaniem ryzyka. Dopiero pełna charakterystyka rozkładowa, możliwa do uzyskania metodą
+symulacji, oddaje rzeczywistą skalę zagrożenia.
+
+Symulacja zdarzeniowo-czasowa jest tu narzędziem z wyboru. Pozwala ona uwzględnić dowolnie złożone
+reguły następstwa i propagacji, dowolne rozkłady zakłóceń oraz ich korelacje, a następnie — przez
+wielokrotne powtórzenie eksperymentu losowego — odtworzyć empiryczny rozkład wielkości wyjściowej
+i oszacować jego percentyle wraz z miarą niepewności \cite{LawSim2015,RobertCasella2004}. Podejście
+to jest standardem w narzędziach mikrosymulacji ruchu kolejowego, takich jak OpenTrack
+\cite{NashHuerlimann2004}, RailSys \cite{Bendfeldt2000railsys} czy w zintegrowanym środowisku
+optymalizacji LinTim \cite{SchieweLinTim2023}. Symulator opisywany w niniejszej pracy sytuuje się w
+tej rodzinie, kładąc jednak nacisk na dwa aspekty rzadziej eksponowane: \emph{rozdzielenie modelu
+zakłóceń od kodu silnika} (model data-driven) oraz \emph{ścisłą reprodukowalność} jako warunek
+wiarygodności analizy ryzyka.
+
+\section{Cel i zakres pracy}
+\label{sec:wstep-cel}
+
+Celem niniejszej pracy jest zaprojektowanie, implementacja i weryfikacja narzędzia
+\emph{Delay Distribution Simulation} (DDS) — symulatora propagacji opóźnień pociągów w sieci
+kolejowej — oraz przeprowadzenie za jego pomocą rozkładowej analizy ryzyka ogonowego na
+przykładzie referencyjnym. Realizacja tak postawionego celu wymaga rozwiązania kilku zadań
+cząstkowych:
+
+\begin{enumerate}
+  \item zbudowania \emph{stochastycznego, data-driven modelu opóźnień}, w którym typ zakłócenia jest
+        opisany danymi rozłożonymi na osie wyzwalania, wielkości i propagacji, a nie zaszyty w kodzie;
+  \item opracowania \emph{deterministycznego, reprodukowalnego silnika symulacji} w modelu czasu
+        dyskretnego (krok równy jednej minucie), napędzanego pojedynczym, seedowalnym generatorem
+        liczb pseudolosowych;
+  \item dostarczenia \emph{interaktywnego interfejsu graficznego} z edytorem map sieci, edytorem
+        typów opóźnień oraz klasycznym wykresem ruchu pociągów (diagramem czas–droga);
+  \item zaimplementowania \emph{analizy Monte Carlo} pozwalającej na masowe, zrównoleglone przebiegi
+        i estymację empirycznego rozkładu opóźnień wraz z percentylami;
+  \item \emph{weryfikacji} poprawności silnika względem znanego przykładu obliczeniowego oraz
+        omówienia ograniczeń przyjętego modelu.
+\end{enumerate}
+
+Zakres pracy obejmuje warstwę modelu domenowego, silnik symulacji, format scenariusza,
+narzędzie wiersza poleceń, aplikację desktopową oraz analizę wyników. Poza zakresem pozostaje
+automatyczna kalibracja parametrów zakłóceń z danych rzeczywistych — choć metodyka takiej
+kalibracji jest w literaturze dobrze rozpoznana \cite{Cui2016calibration,Medeossi2011} i
+wskazana jako naturalny kierunek dalszego rozwoju (zob. \cref{ch:dyskusja}) — a także predykcja
+opóźnień w czasie rzeczywistym \cite{KecmanGoverde2015,CormanKecman2018} oraz integracja ze
+strumieniami danych operacyjnych w standardzie GTFS \cite{GTFS,GTFSRealtime}.
+
+\section{Wkład pracy}
+\label{sec:wstep-wklad}
+
+Główny wkład niniejszej pracy można ująć w pięciu punktach.
+
+\paragraph{Data-driven model stochastyczny.}
+Zaproponowano model, w którym każdy typ opóźnienia opisany jest deklaratywnie, jako kombinacja
+trzech niezależnych specyfikacji: wyzwalania (kiedy i jak często zdarzenie zachodzi), wielkości (jak
+duże jest opóźnienie pojazdu dotkniętego) oraz propagacji (jak opóźnienie kaskaduje na pociągi
+następne), z opcjonalnym reżimem korelującym zdarzenia w czasie. Wielkość opóźnienia jest zmienną
+losową próbkowaną z rozkładu (m.in. logarytmiczno-normalnego, gamma, wykładniczego czy Weibulla),
+co stanowi podstawę analizy ciężkiego ogona \cite{BriggsBeck2007,Yuan2006,JohnsonKotz1994}.
+Wyzwalanie oparte na ekspozycji (na pociągo-minutę lub pociągo-kilometro-minutę) sprawia, że
+zapadalność zdarzeń skaluje się wraz z wielkością i obciążeniem sieci — to jakościowa różnica wobec
+modeli czysto globalnych. Opcjonalny reżim zakłóceń modeluje korelację czasową procesem włączania
+i wyłączania (on/off), odzwierciedlając epizodyczność zjawisk takich jak pogoda
+\cite{MeesterMuns2007,BukerSeybold2012}.
+
+\paragraph{Deterministyczny silnik symulacji.}
+Silnik działa w czasie dyskretnym i jest w pełni reprodukowalny: wszystkie losowania przechodzą
+przez jeden generator strumieniowy z rodziny ChaCha \cite{Bernstein2008chacha,LEcuyer2012rng},
+seedowany pojedynczą wartością. Trójka \((\text{seed},\text{scenariusz},\text{tryb})\) wyznacza wynik
+identyczny co do bitu, co jest warunkiem koniecznym wiarygodności narzędzia analitycznego
+\cite{LawSim2015}.
+
+\paragraph{Interfejs graficzny z edytorem map i wykresem ruchu.}
+Dostarczono aplikację desktopową zbudowaną na bibliotece \code{egui} \cite{egui}, umożliwiającą
+graficzną edycję sieci, definiowanie typów opóźnień, uruchamianie pojedynczej symulacji oraz
+podgląd wyników, w tym klasyczny wykres ruchu pociągów (Bildfahrplan) — diagram czas–droga, w którym
+nachylenie polilinii odpowiada prędkości, a odcinek poziomy postojowi lub opóźnieniu
+\cite{HansenPachl2014,Pachl2021}.
+
+\paragraph{Analiza Monte Carlo.}
+Zaimplementowano zrównolegloną analizę Monte Carlo: \(N\) niezależnych przebiegów po kolejnych
+seedach, z których pula istotnych opóźnień tworzy rozkład empiryczny, a rozkład próbkowy średniego
+opóźnienia na przebieg pozwala oszacować niepewność oceny \cite{LawSim2015,RobertCasella2004}.
+
+\paragraph{Reimplementacja i przeniesienie technologiczne.}
+Wreszcie, samo narzędzie powstało jako gruntowne przepisanie wcześniejszego prototypu, co opisano w
+\cref{sec:wstep-geneza} i szczegółowo w \cref{ch:implementacja}.
+
+\section{Geneza: od prototypu w Javie do implementacji w języku Rust}
+\label{sec:wstep-geneza}
+
+Symulator DDS wywodzi się ze studenckiego prototypu zbudowanego w roku 2023 w technologii
+Java/JavaFX. Prototyp dowiódł użyteczności koncepcji — graficznej edycji sieci połączonej z
+symulacją propagacji opóźnień — lecz model zakłóceń był w nim zaszyty w kodzie, a struktura
+aplikacji utrudniała rozdzielenie logiki symulacji od warstwy prezentacji. W niniejszej pracy
+podjęto decyzję o przepisaniu narzędzia od podstaw w języku Rust, z interfejsem graficznym opartym
+na bibliotece \code{egui} \cite{egui,KlabnikNichols2023}.
+
+Motywacją przeniesienia była przede wszystkim chęć uzyskania bezkompromisowej reprodukowalności i
+czystego rozdziału warstw. Rdzeń obliczeniowy wydzielono do biblioteki bez zależności od interfejsu
+i wejścia–wyjścia, tak aby ten sam kod napędzał zarówno pojedynczą symulację w aplikacji graficznej,
+jak i masowe przebiegi Monte Carlo w narzędziu wiersza poleceń. Model zakłóceń uczyniono w pełni
+deklaratywnym (data-driven), a generator liczb pseudolosowych — pojedynczym i jawnie seedowanym.
+Szczegóły architektoniczne i implementacyjne tej decyzji, w tym konsekwencje dla rozbieżności
+pomiędzy pierwotną logiką propagacji a modelem przyjętym ostatecznie, omówiono w
+\cref{ch:architektura} oraz \cref{ch:weryfikacja}.
+
+\section{Struktura dokumentu}
+\label{sec:wstep-struktura}
+
+Pozostała część pracy zorganizowana jest następująco.
+
+\Cref{ch:tlo} przedstawia tło teoretyczne i przegląd literatury: klasyfikację opóźnień, modele ich
+propagacji (max-plus, modele stochastyczne, sieci bayesowskie), charakterystykę rozkładów
+ciężkoogonowych oraz przegląd istniejących narzędzi mikrosymulacji ruchu kolejowego.
+
+\Cref{ch:model} formalizuje model matematyczny: model czasu i ruchu, wyznaczanie planowego czasu
+przejazdu \(\Tc\), a przede wszystkim data-driven model opóźnień wraz z dokładnymi wzorami
+wyzwalania, próbkowania wielkości, propagacji kaskadowej oraz reżimu zakłóceń.
+
+\Cref{ch:architektura} opisuje architekturę oprogramowania: podział na przestrzeń roboczą
+złożoną z czterech składowych (rdzeń, format scenariusza, narzędzie wiersza poleceń, aplikacja
+graficzna), reprezentację grafu sieci oraz przepływ danych pomiędzy modułami.
+
+\Cref{ch:implementacja} dokumentuje szczegóły implementacyjne w języku Rust: strukturę pętli
+silnika, model determinizmu i generację liczb pseudolosowych, format scenariusza \code{.dds.toml}
+oraz budowę interfejsu graficznego, w tym edytor map i wykres ruchu.
+
+\Cref{ch:weryfikacja} poświęcony jest weryfikacji poprawności: odtworzeniu znanego przykładu
+obliczeniowego (deterministyczna propagacja opóźnienia typu awaria lokomotywy), testom jednostkowym
+oraz krytycznej dyskusji rozbieżności pomiędzy pierwotnym modelem propagacji a wariantem przyjętym.
+
+\Cref{ch:wyniki} prezentuje wyniki eksperymentów: pojedyncze przebiegi z wykresami ruchu oraz
+pełną analizę Monte Carlo (\num{2000} przebiegów) z empirycznym rozkładem opóźnień, percentylami
+ryzyka ogonowego i rozkładem próbkowym średniej.
+
+\Cref{ch:dyskusja} zawiera dyskusję wyników, ograniczeń modelu oraz kierunków dalszych prac,
+w tym kalibracji parametrów z danych rzeczywistych. \Cref{ch:podsumowanie} podsumowuje pracę i jej
+wkład. \Cref{ch:dodatki} gromadzi materiały uzupełniające: pełny scenariusz referencyjny, listingi
+oraz tabele parametrów.

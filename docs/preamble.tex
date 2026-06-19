@@ -1,0 +1,183 @@
+% =====================================================================
+%  Preambuła — dokumentacja akademicka DDS
+%  pdflatex + biber.  Ładowana po \documentclass w main.tex.
+% =====================================================================
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[polish]{babel}
+\usepackage{csquotes}
+
+% --- Układ strony ----------------------------------------------------
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{setspace}
+\onehalfspacing
+
+% --- Matematyka ------------------------------------------------------
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+
+% --- Grafika i kolory ------------------------------------------------
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{xcolor}
+\definecolor{dccblue}{HTML}{285AC8}
+\definecolor{dccred}{HTML}{C82828}
+\definecolor{dccgreen}{HTML}{1E8C3C}
+\definecolor{dccgray}{HTML}{555555}
+\definecolor{codebg}{HTML}{F5F5F2}
+\definecolor{codekw}{HTML}{1F5FB0}
+\definecolor{codestr}{HTML}{0A7D3C}
+\definecolor{codecmt}{HTML}{888888}
+
+% --- Tabele ----------------------------------------------------------
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{multirow}
+\usepackage{tabularx}
+
+% --- Jednostki -------------------------------------------------------
+\usepackage{siunitx}
+\sisetup{output-decimal-marker={,},group-separator={\,},detect-all}
+\DeclareSIUnit{\minutes}{min}
+\DeclareSIUnit{\kmh}{km/h}
+
+% --- Podpisy i podrysunki -------------------------------------------
+\usepackage{caption}
+\usepackage{subcaption}
+\captionsetup{font=small,labelfont=bf}
+
+% --- Algorytmy -------------------------------------------------------
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\floatname{algorithm}{Algorytm}
+\renewcommand{\listalgorithmname}{Spis algorytmów}
+\algrenewcommand\algorithmicrequire{\textbf{Wejście:}}
+\algrenewcommand\algorithmicensure{\textbf{Wyjście:}}
+
+% --- Listingi kodu (Rust / TOML) ------------------------------------
+\usepackage{listings}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecmt}\itshape,
+  numberstyle=\tiny\color{dccgray},
+  numbers=left, numbersep=8pt,
+  frame=single, framesep=4pt, rulecolor=\color{gray!40},
+  breaklines=true, showstringspaces=false,
+  tabsize=2, captionpos=b,
+  extendedchars=true, inputencoding=utf8,
+  literate={ą}{{\k a}}1 {ć}{{\'c}}1 {ę}{{\k e}}1 {ł}{{\l}}1
+           {ń}{{\'n}}1 {ó}{{\'o}}1 {ś}{{\'s}}1 {ż}{{\.z}}1 {ź}{{\'z}}1
+           {Ą}{{\k A}}1 {Ć}{{\'C}}1 {Ę}{{\k E}}1 {Ł}{{\L}}1
+           {Ń}{{\'N}}1 {Ó}{{\'O}}1 {Ś}{{\'S}}1 {Ż}{{\.Z}}1 {Ź}{{\'Z}}1
+           {→}{{$\rightarrow$}}1 {≈}{{$\approx$}}1 {≤}{{$\le$}}1 {≥}{{$\ge$}}1
+           {—}{{---}}1 {–}{{--}}1 {„}{{\textquotedblleft}}1 {”}{{\textquotedblright}}1
+           {“}{{\textquotedblleft}}1 {‘}{{\textquoteleft}}1 {’}{{\textquoteright}}1
+           {•}{{\textbullet}}1 {×}{{$\times$}}1 {·}{{$\cdot$}}1 {…}{{\ldots}}1
+           {°}{{\textdegree}}1 {±}{{$\pm$}}1 {μ}{{$\mu$}}1 {σ}{{$\sigma$}}1
+           {θ}{{$\theta$}}1 {λ}{{$\lambda$}}1 {Γ}{{$\Gamma$}}1 {∑}{{$\sum$}}1
+           {Δ}{{$\Delta$}}1 {Σ}{{$\Sigma$}}1 {Ω}{{$\Omega$}}1 {Φ}{{$\Phi$}}1
+           {Θ}{{$\Theta$}}1 {Λ}{{$\Lambda$}}1 {Π}{{$\Pi$}}1 {Ψ}{{$\Psi$}}1
+           {α}{{$\alpha$}}1 {β}{{$\beta$}}1 {γ}{{$\gamma$}}1 {δ}{{$\delta$}}1
+           {ρ}{{$\rho$}}1 {τ}{{$\tau$}}1 {ν}{{$\nu$}}1 {ω}{{$\omega$}}1
+           {²}{{\textsuperscript{2}}}1 {³}{{\textsuperscript{3}}}1 {≠}{{$\ne$}}1
+}
+\lstdefinelanguage{Rust}{
+  keywords={fn,let,mut,pub,struct,enum,impl,trait,for,in,if,else,match,
+            while,loop,return,use,mod,as,self,Self,where,type,const,
+            static,move,ref,Box,Vec,Option,Some,None,Result,Ok,Err,true,false,f64,u32,i64,usize,bool},
+  sensitive=true,
+  morecomment=[l]{//}, morecomment=[s]{/*}{*/},
+  morestring=[b]", morestring=[b]'
+}
+\lstdefinelanguage{TOML}{
+  morekeywords={true,false},
+  morecomment=[l]{\#},
+  morestring=[b]", morestring=[b]'
+}
+\lstnewenvironment{rust}{\lstset{language=Rust}}{}
+\lstnewenvironment{toml}{\lstset{language=TOML}}{}
+
+% Float "listing" (dla \captionof{listing}{...} i \begin{listing})
+\usepackage{newfloat}
+\DeclareFloatingEnvironment[fileext=lol,listname={Spis listingów},
+  name=Listing,placement=htbp]{listing}
+
+% --- Twierdzenia (po polsku) ----------------------------------------
+\theoremstyle{definition}
+\newtheorem{definicja}{Definicja}[chapter]
+\newtheorem{przyklad}{Przykład}[chapter]
+\theoremstyle{plain}
+\newtheorem{twierdzenie}{Twierdzenie}[chapter]
+\newtheorem{lemat}{Lemat}[chapter]
+\newtheorem{wniosek}{Wniosek}[chapter]
+\theoremstyle{remark}
+\newtheorem{uwaga}{Uwaga}[chapter]
+
+% --- Makra matematyczne ---------------------------------------------
+% Makra odporne na tryb: działają i w tekście, i w matematyce (\ensuremath).
+\newcommand{\Real}{\ensuremath{\mathbb{R}}}
+\newcommand{\Nat}{\ensuremath{\mathbb{N}}}
+\newcommand{\E}{\ensuremath{\mathbb{E}}}
+\renewcommand{\Pr}{\ensuremath{\mathbb{P}}}
+% Operatory/nazwy rozkładów odporne na tryb (działają w tekście i matematyce).
+\newcommand{\Var}{\ensuremath{\operatorname{Var}}}
+\newcommand{\Poisson}{\ensuremath{\operatorname{Poisson}}}
+\newcommand{\Bernoulli}{\ensuremath{\operatorname{Bernoulli}}}
+\newcommand{\Lognormal}{\ensuremath{\operatorname{Lognormal}}}
+\newcommand{\Gammadist}{\ensuremath{\operatorname{Gamma}}}
+\newcommand{\Weibull}{\ensuremath{\operatorname{Weibull}}}
+\newcommand{\Exponential}{\ensuremath{\operatorname{Exp}}}
+\newcommand{\Uniform}{\ensuremath{\operatorname{U}}}
+\newcommand{\Tc}{\ensuremath{T_{C}}}
+\newcommand{\WYP}{\ensuremath{\mathrm{WYP}}}
+\newcommand{\vmax}{\ensuremath{V_{\max}}}
+\newcommand{\floor}[1]{\ensuremath{\left\lfloor #1 \right\rfloor}}
+\newcommand{\ceil}[1]{\ensuremath{\left\lceil #1 \right\rceil}}
+\newcommand{\given}{\ensuremath{\mid}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% --- Hiperłącza i odsyłacze (na końcu) ------------------------------
+\usepackage[hidelinks,colorlinks=true,linkcolor=dccblue,citecolor=dccgreen,urlcolor=dccblue]{hyperref}
+\usepackage[nameinlink]{cleveref}
+\crefname{chapter}{rozdział}{rozdziały}
+\Crefname{chapter}{Rozdział}{Rozdziały}
+\crefname{section}{sekcja}{sekcje}
+\crefname{figure}{rysunek}{rysunki}
+\crefname{table}{tabela}{tabele}
+\crefname{equation}{równanie}{równania}
+\crefname{algorithm}{algorytm}{algorytmy}
+\crefname{definicja}{definicja}{definicje}
+\crefname{przyklad}{przykład}{przykłady}
+\crefname{twierdzenie}{twierdzenie}{twierdzenia}
+\Crefname{twierdzenie}{Twierdzenie}{Twierdzenia}
+\crefname{lemat}{lemat}{lematy}
+\Crefname{lemat}{Lemat}{Lematy}
+\crefname{wniosek}{wniosek}{wnioski}
+\Crefname{wniosek}{Wniosek}{Wnioski}
+\crefname{uwaga}{uwaga}{uwagi}
+\Crefname{uwaga}{Uwaga}{Uwagi}
+\crefname{listing}{listing}{listingi}
+\Crefname{listing}{Listing}{Listingi}
+\crefname{przyklad}{przykład}{przykłady}
+\Crefname{przyklad}{Przykład}{Przykłady}
+\crefname{definicja}{definicja}{definicje}
+\Crefname{definicja}{Definicja}{Definicje}
+
+% --- TikZ ------------------------------------------------------------
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds,decorations.pathreplacing,quotes,shapes.misc}
+
+% Polski babel uaktywnia znak " jako shorthand, co koliduje ze składnią
+% TikZ/pgfkeys (np. etykiety krawędzi "..."). Wyłączamy ten skrót.
+\AtBeginDocument{\shorthandoff{"}}
+
+% --- Bibliografia ----------------------------------------------------
+\usepackage[backend=biber,style=numeric,sorting=nyt,maxbibnames=99]{biblatex}
+\addbibresource{references.bib}

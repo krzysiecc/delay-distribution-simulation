@@ -1,0 +1,552 @@
+\chapter{Dyskusja i ograniczenia}\label{ch:dyskusja}
+
+Każdy model jest świadomym uproszczeniem rzeczywistości, a jego wartość mierzy
+się nie tym, czego nie obejmuje, lecz tym, czy obejmuje to, co istotne dla
+postawionego pytania. Niniejszy rozdział poddaje narzędzie DDS krytycznej i
+uczciwej analizie: wskazuje założenia, które ograniczają zakres jego stosowania,
+zestawia przyjęte rozwiązania z alternatywami obecnymi w literaturze
+eksploatacji kolei oraz pozycjonuje DDS względem dojrzałych narzędzi
+przemysłowych. Celem nie jest deprecjonowanie zbudowanego symulatora, lecz
+precyzyjne wyznaczenie jego granicy stosowalności --- bez której każda
+interpretacja wyników (rozdziały \cref{ch:weryfikacja} i \cref{ch:wyniki}) byłaby
+narażona na nadinterpretację. Dyskusję zorganizowano wokół sześciu osi:
+(i) sposób modelowania propagacji, (ii) brak kalibracji parametrów danymi
+rzeczywistymi, (iii) brak buforów rozkładowych i mechanizmu odzysku opóźnienia,
+(iv) zasadność przyjętych rozkładów, (v) pozycjonowanie wobec narzędzi
+przemysłowych, (vi) kierunki dalszego rozwoju.
+
+\section{Uproszczenia modelu propagacji}\label{sec:dyskusja-propagacja}
+
+\subsection{Propagacja skryptowana zamiast emergentnej}
+
+Najpoważniejszym uproszczeniem modelu DDS jest sposób, w jaki opóźnienie wtórne
+(knock-on delay) przenosi się na pociągi następujące. W modelu
+data-driven (\cref{ch:model}) kaskada jest \emph{skryptowana}: dla pociągu
+dotkniętego o indeksie $idx$ w wektorze \code{on\_track} bieżącego szlaku
+opóźnienia kolejnych pojazdów wyznacza się jako ustalone ułamki tej samej próbki
+wielkości pierwotnej. Przypomnijmy formalnie regułę zaimplementowaną w
+\code{apply\_delay} (zob.\ \code{dds-core/src/sim.rs}): losuje się
+$\mathit{base\_raw}$ \emph{raz} na zdarzenie, po czym dla $i = 0,1,\dots$
+\begin{equation}
+  d_i =
+  \begin{cases}
+    \mathrm{round}\!\left(\mathit{base\_raw}\right), & i = 0,\\[2pt]
+    \mathrm{round}\!\left(f_{j(i)}\!\left(\mathit{base\_raw}\right)\right), & i \ge 1,
+  \end{cases}
+  \qquad
+  f_j \in \{\text{FracOfImpact}(v),\ \text{Const}(v)\},
+  \label{eq:dyskusja-kaskada}
+\end{equation}
+gdzie $j(i)$ jest pierwszym etapem spełniającym $i \le \mathit{until}_j$, a
+$d_i$ akumuluje się do \code{current\_delay} kolejnych pociągów.
+
+Taka konstrukcja jest wierną cyfrową repliką oryginalnej karty zależności
+czasowych prototypu Javy (przykład liczbowy w \cref{ch:model}: $\Tc = 120$,
+pojazd dotknięty $60$ min, $k_{1\text{--}3} = \ceil{60 \cdot 0{,}142857} = 9$ min,
+$k_{4\text{--}6} = \ceil{60 \cdot 0{,}071428} = 5$ min). Jest ona prosta,
+deterministyczna względem ziarna i łatwa do kalibrowania na poziomie pojedynczej
+liczby. Ma jednak fundamentalne ograniczenie: \textbf{propagacja nie jest
+emergentna}. Ułamki $0{,}143$ czy $0{,}071$ są parametrami \emph{zadanymi przez
+projektanta scenariusza}, a nie wielkościami \emph{wynikającymi} z fizycznego
+mechanizmu zajętości szlaku, czasów następstwa czy konfliktów o zasób. W
+rzeczywistej eksploatacji opóźnienie wtórne pociągu $B$ jadącego za pociągiem
+$A$ jest \emph{konsekwencją} tego, że $B$ nie może wjechać na odstęp blokowy
+zajęty przez opóźniony $A$, i wynika z czasów następstwa, długości odstępów oraz
+sygnalizacji (\cite{Pachl2021,HansenPachl2014}). W DDS ta przyczynowość jest
+zastąpiona z góry zadanym współczynnikiem.
+
+\begin{uwaga}
+Konsekwencją skryptowania jest to, że DDS nie potrafi \emph{wyprowadzić} skali
+propagacji wtórnej z gęstości ruchu. Jeśli na szlaku jest więcej pociągów,
+kaskada sięga dalej (więcej elementów w \code{on\_track}), lecz ułamki pozostają
+te same; model nie wzmacnia opóźnienia wtórnego wskutek narastającej rywalizacji
+o przepustowość. Przeciwnie, modele oparte na czasach następstwa i
+przepustowości generują nieliniowe nasilenie knock-on w pobliżu granicy
+przepustowości (\cite{YuanHansen2007,Higgins1998}).
+\end{uwaga}
+
+\subsection{Porównanie z modelami event-graph i max-plus}
+
+Stan wiedzy oferuje dojrzałą alternatywę: reprezentację rozkładu jazdy jako
+\emph{grafu zdarzeń} (event-activity network) i analizę propagacji metodami
+algebry max-plus. W ujęciu Goverdego (\cite{Goverde2010,Goverde2007maxplus})
+węzłami grafu są zdarzenia (przyjazd/odjazd pociągu w danym punkcie), a
+krawędziami --- czynności (jazda, postój) z minimalnymi czasami trwania oraz
+ograniczenia synchronizacyjne (następstwo, skomunikowania, obrót składu).
+Czas realizacji zdarzenia $i$ spełnia rekurencję typu max-plus
+\begin{equation}
+  x_i \;=\; \max_{j \in \mathrm{pred}(i)} \bigl( x_j + a_{ij} \bigr) \;\vee\; t_i^{\mathrm{plan}},
+  \label{eq:dyskusja-maxplus}
+\end{equation}
+gdzie $a_{ij}$ to minimalny czas czynności łączącej $j$ z $i$, a $t_i^{\mathrm{plan}}$
+to planowy moment zdarzenia. Operacja $\max$ realizuje \emph{warunek następstwa}:
+zdarzenie nie nastąpi wcześniej niż na to pozwala najpóźniejszy z poprzedników.
+W zapisie max-plus, gdzie $\oplus = \max$ i $\otimes = +$, układ przyjmuje postać
+liniową $\mathbf{x} = A \otimes \mathbf{x} \oplus \mathbf{t}^{\mathrm{plan}}$, co
+pozwala analizować \emph{stabilność} rozkładu, wartości i wektory własne (tempo
+cyklu), a także współczynniki tłumienia zaburzeń metodami teorii spektralnej
+(\cite{Heidergott2006maxplus}).
+
+Różnica jakościowa jest zasadnicza. W modelu \eqref{eq:dyskusja-maxplus}
+propagacja jest \textbf{emergentna}: opóźnienie wtórne pojawia się
+\emph{automatycznie} ilekroć $x_j + a_{ij}$ przekroczy planowy moment kolejnego
+zdarzenia, bez zadawania jakiegokolwiek ułamka. Skala kaskady wynika ze
+struktury grafu (kto za kim, z jakim zapasem czasowym), a nie z parametru.
+W DDS odpowiednikiem operatora $\max$ jest jedynie reguła oczekiwania
+(\code{current\_delay > 0} blokuje ruch), lecz nie obowiązuje ona \emph{między}
+pociągami: pojazd następujący nie jest wstrzymywany przez zajętość odstępu, a
+jedynie otrzymuje skryptowany przydział opóźnienia. DDS nie posiada zatem grafu
+zdarzeń ani macierzy następstwa; jest symulatorem zdarzeniowo-czasowym (tick =
+1 min) z fenomenologicznym modelem kaskady, a nie analizatorem
+synchronizowanego systemu dynamicznego.
+
+\begin{table}[t]
+  \centering
+  \caption{Zestawienie modelu propagacji DDS z podejściem event-graph/max-plus.}
+  \label{tab:dyskusja-maxplus}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Cecha & DDS (data-driven) & Event-graph / max-plus \\
+    \midrule
+    Źródło opóźnienia wtórnego & ułamek zadany & następstwo emergentne \\
+    Reprezentacja & szlak + \code{on\_track} & graf zdarzeń + macierz $A$ \\
+    Mechanizm następstwa & brak (skrypt) & operator $\max$ \\
+    Skalowanie z gęstością ruchu & liniowe, ułamek stały & nieliniowe, strukturalne \\
+    Analiza stabilności & niedostępna & wartości/wektory własne \\
+    Konflikty o zasób & nieobecne & ograniczenia krawędziowe \\
+    Stochastyka wielkości & natywna (rozkłady) & wymaga rozszerzenia \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Warto jednak podkreślić komplementarność, a nie wyższość jednego podejścia.
+Klasyczny model max-plus jest \emph{deterministyczny} w czasach czynności;
+nasycenie go losowością (rozkładami czasów jazdy i postoju) prowadzi do
+modeli stochastycznej propagacji typu phase-type
+(\cite{MeesterMuns2007,BukerSeybold2012}), które są analitycznie wymagające i
+zwykle wymagają i tak symulacji Monte Carlo do oszacowania ogonów. DDS świadomie
+wybiera drugą stronę tego kompromisu: rezygnuje z emergentnej propagacji na
+rzecz natywnej, bogatej stochastyki wielkości opóźnienia, co czyni go narzędziem
+do analizy \emph{ryzyka ogonowego} rozkładu opóźnień (P95/P99), a nie do analizy
+stabilności rozkładu jazdy.
+
+\subsection{Brak modelu następstwa, blokad i mijanek}
+
+Z powyższego wynika kolejna grupa pominięć. DDS nie modeluje:
+\begin{itemize}
+  \item \textbf{czasów następstwa i odstępów blokowych} --- pociąg następujący
+    może w modelu „nakładać się'' na poprzedzający bez egzekwowania minimalnego
+    odstępu czasowego wynikającego z systemu sygnalizacji
+    (\cite{Pachl2021,PLKIr1});
+  \item \textbf{blokad i konfliktów na szlaku jednotorowym} --- na linii
+    jednotorowej dwa pociągi jadące w przeciwnych kierunkach muszą się rozminąć
+    na posterunku z mijanką; DDS reprezentuje jednotorowość jedynie pośrednio,
+    przez formułę \code{DoubleIfSingleTrack} podwajającą \emph{wielkość}
+    opóźnienia, a nie przez wymuszenie oczekiwania na mijance;
+  \item \textbf{ograniczeń przepustowości stacji} --- liczby torów peronowych,
+    dróg przebiegu, konfliktów na rozjazdach (\cite{YuanHansen2007});
+  \item \textbf{priorytetów i decyzji dyspozytorskich} --- kto kogo przepuszcza
+    przy konflikcie (\cite{CormanKecman2018}).
+\end{itemize}
+
+\begin{uwaga}
+Quirk wart jawnego odnotowania: wektor \code{on\_track} przechowuje pociągi w
+\emph{kolejności rejestracji} (wjazdu na szlak), a nie w ściśle geograficznej
+kolejności wzdłuż szlaku. Indeks $idx$ z \eqref{eq:dyskusja-kaskada}, który
+decyduje, „kto stoi za kim'' w kaskadzie, jest więc przybliżeniem porządku
+przestrzennego. Przy rzadkim ruchu (jak w przykładzie referencyjnym, sześć
+pociągów) różnica jest pomijalna, lecz przy gęstym ruchu i wielokrotnych
+nawrotach kolejność rejestracji może odbiegać od rzeczywistego następstwa na
+linii. Jest to bezpośrednia konsekwencja braku grafu następstwa: bez modelu
+zajętości odstępów „kolejność za pociągiem'' nie ma jednoznacznej definicji
+fizycznej.
+\end{uwaga}
+
+Pominięcia te nie są przypadkowe --- wynikają z decyzji projektowej, by trasy
+były predefiniowane, a graf reprezentować przez \code{slotmap} zamiast
+\code{petgraph} (pathfinding zbędny). Decyzja ta upraszcza implementację i
+przyspiesza masowe przebiegi Monte Carlo, lecz odbiera modelowi zdolność
+rozwiązywania konfliktów o zasoby. W konsekwencji DDS należy traktować jako
+narzędzie do analizy \emph{wrażliwości na zakłócenia pierwotne i ich
+fenomenologicznej kaskady}, a nie jako symulator przepustowości.
+
+\section{Brak kalibracji parametrów z danych rzeczywistych}\label{sec:dyskusja-kalibracja}
+
+\subsection{Parametry zadane, nie estymowane}
+
+Drugim istotnym ograniczeniem jest to, że wszystkie parametry rozkładów i
+hazardów w obecnych scenariuszach są \emph{zadane ręcznie} przez autora
+scenariusza, a nie \emph{estymowane} z danych obserwacyjnych. Przykładowo dla
+typu AL przyjęto wielkość $\Lognormal(\mu = 3{,}4,\ \sigma = 0{,}6)$ o średniej
+$\approx 36$ min oraz intensywność \code{per\_train\_minute} z $\mathit{rate} =
+0{,}0009$ na pociągo-minutę; dla WCZ --- $\mathit{rate} = 4{,}5\cdot 10^{-6}$ na
+pociągo-km-minutę itd.\ (\cref{ch:model}). Liczby te są \emph{prawdopodobne}
+co do rzędu wielkości i wewnętrznie spójne, lecz nie pochodzą z dopasowania do
+zarejestrowanej punktualności konkretnej linii. W konsekwencji bezwzględne
+wartości wyników (np.\ średnia $52{,}2$ min czy $P99 = 333$ min puli istotnych
+opóźnień z 2000 przebiegów, \cref{ch:wyniki}) należy interpretować jako
+charakterystykę \emph{przyjętego scenariusza}, a nie jako predykcję
+rzeczywistej linii Dolnego Śląska.
+
+\begin{uwaga}
+To rozróżnienie jest kluczowe dla uczciwej interpretacji. DDS daje poprawne
+\emph{ilościowe odpowiedzi na pytanie warunkowe}: „jeśli zakłócenia mają taki
+rozkład i taką intensywność, to jak wygląda rozkład opóźnień całkowitych''.
+Nie daje odpowiedzi bezwarunkowej o rzeczywistej sieci, dopóki przesłanka
+(parametry) nie zostanie skalibrowana danymi. Mylenie tych dwóch poziomów jest
+częstym błędem interpretacyjnym symulacji stochastycznych
+(\cite{LawSim2015}).
+\end{uwaga}
+
+\subsection{Metody kalibracji dostępne w literaturze}
+
+Literatura eksploatacji kolei oferuje ugruntowane metody, które można by
+zastosować do estymacji parametrów DDS z danych. Wskazać należy trzy
+komplementarne nurty.
+
+Po pierwsze, \textbf{kalibracja parametrów zakłóceń przez inżynierię odwrotną}.
+Cui, Martin i Zhao (\cite{Cui2016calibration}) proponują dopasowanie parametrów
+zakłóceń w symulacji operacyjnej tak, by rozkłady wyjściowe (np.\ opóźnień
+przyjazdowych) odtwarzały obserwowane statystyki; jest to metoda kalibracji
+„z wyjścia'', dobrze pasująca do struktury DDS, w której łatwiej obserwować
+opóźnienia całkowite niż pojedyncze zdarzenia pierwotne. Procedurę można
+sformalizować jako minimalizację rozbieżności między empiryczną a symulowaną
+dystrybuantą opóźnień,
+\begin{equation}
+  \hat{\boldsymbol{\theta}}
+  \;=\;
+  \arg\min_{\boldsymbol{\theta}}
+  \; D\!\left(\widehat{F}_{\mathrm{obs}},\ F_{\mathrm{sym}}(\,\cdot\,;\boldsymbol{\theta})\right),
+  \label{eq:dyskusja-kalibracja}
+\end{equation}
+gdzie $\boldsymbol{\theta}$ obejmuje parametry rozkładów wielkości i intensywności
+hazardów, a $D$ to wybrana miara rozbieżności (np.\ statystyka
+Kołmogorowa--Smirnowa lub odległość Wassersteina). Z uwagi na reprodukowalność
+DDS (jedno ziarno, wynik bit-w-bit, \cref{ch:implementacja}) gradientowo wolne
+metody bezpochodne (np.\ przeszukiwanie wzorcowe) są tu naturalne, choć kosztowne
+obliczeniowo.
+
+Po drugie, \textbf{estymacja rozkładów czasów jazdy i postoju z danych
+zrealizowanych}. Medeossi, Longo i de Fabris (\cite{Medeossi2011}) pokazują, jak
+ze zrealizowanych czasów wyznaczyć stochastyczne czasy blokowania, a Kecman i
+Goverde (\cite{KecmanGoverde2015}) --- jak predykcyjnie modelować czasy jazdy i
+postoju. Te metody dostarczyłyby empirycznych rozkładów, którymi można zasilić
+formuły \code{Sample} i \code{SampleTimesTc} DDS zamiast wartości przyjętych.
+
+Po trzecie, \textbf{predykcja opóźnień w czasie rzeczywistym}, np.\ sieciami
+bayesowskimi (\cite{CormanKecman2018}), która --- choć służy innemu celowi
+(prognoza, nie symulacja scenariuszowa) --- dostarcza warunkowych rozkładów
+propagacji, mogących posłużyć do kalibracji ułamków
+\eqref{eq:dyskusja-kaskada} lub do walidacji emergentnego modelu następstwa,
+gdyby taki w DDS wprowadzono.
+
+\begin{wniosek}
+Brak kalibracji nie jest wadą \emph{architektury} DDS, lecz stanem danych
+wejściowych. Format \code{*.dds.toml} z jawnymi sekcjami \code{[[delay\_type]]}
+(\cref{ch:architektura}) został zaprojektowany tak, by parametry rozkładów
+\emph{dało się} podmienić na estymaty bez zmian w kodzie silnika. Ścieżka do
+kalibracji jest więc otwarta i sprowadza się do dostarczenia danych oraz
+procedury dopasowania \eqref{eq:dyskusja-kalibracja}; szczegóły potencjalnej
+integracji z danymi GTFS-RT omówiono w \cref{sec:dyskusja-rozwoj}.
+\end{wniosek}
+
+\section{Brak buforów rozkładowych i odzysku opóźnienia}\label{sec:dyskusja-bufory}
+
+Trzecie ograniczenie dotyczy modelu czasu jazdy. DDS przyjmuje, że pociąg, gdy
+tylko nie odczekuje opóźnienia (\code{current\_delay = 0}), porusza się z
+\emph{maksymalną} prędkością bieżącego szlaku: krok ruchu to dokładnie
+$\vmax / 60$ km na minutę (zob.\ \code{move\_train} w \code{dds-core/src/sim.rs}).
+Planowy czas przejazdu wyznacza się z tej samej geometrii,
+\begin{equation}
+  \Tc \;=\; \ceil*{\Bigl(\textstyle\sum_{t \in \mathrm{trasa}} \tfrac{\mathrm{dist}(t)}{\vmax(t)}\cdot 60\Bigr)\,(\mathit{back\_and\_forth}+1)},
+  \label{eq:dyskusja-tc}
+\end{equation}
+a opóźnienie całkowite to $\code{frames\_of\_existence} - \Tc$. Wynika stąd
+istotne założenie: \textbf{w rozkładzie jazdy nie ma rezerwy czasowej}, a pociąg
+nie ma żadnej możliwości \emph{odzysku} opóźnienia.
+
+W rzeczywistych rozkładach jazdy obie te cechy są obecne i istotne.
+\textbf{Bufory rozkładowe} (running time supplements oraz dwell/recovery
+margins) to celowo doliczone naddatki do minimalnych czasów jazdy i postoju,
+których funkcją jest pochłanianie drobnych zaburzeń, tak by opóźnienie pierwotne
+nie propagowało się dalej (\cite{HansenPachl2014,Pachl2021}). \textbf{Odzysk}
+to wykorzystanie tej rezerwy: pociąg opóźniony, lecz jadący poniżej rozkładowej
+prędkości maksymalnej, nadrabia część straty na kolejnym odcinku. W DDS żaden z
+tych mechanizmów nie istnieje --- ponieważ pociąg już jedzie z $\vmax$, nie ma
+„zapasu prędkości'' do odrobienia, a opóźnienie raz naliczone może jedynie
+trwać (do oczekania \code{current\_delay}) lub eskalować, nigdy zaś maleć poza
+fazą odczekiwania.
+
+\begin{uwaga}
+Konsekwencją tego założenia jest \emph{systematyczne zawyżanie persystencji}
+opóźnień: model nie tłumi drobnych zaburzeń, więc każde zdarzenie pierwotne
+dociera w pełnej skali do statystyk końcowych (z dokładnością do reguły UTK
+odcinającej opóźnienia $< 5$ min z agregatów, \cite{UTK2023}). To częściowo
+tłumaczy „ciężki'' charakter rozkładu wyjściowego (\cref{ch:wyniki}, funkcja
+przeżycia \cref{fig:dyskusja-ogon}): brak buforów eliminuje naturalny mechanizm
+ściągający masę rozkładu ku zeru. Z punktu widzenia analizy ryzyka ogonowego
+jest to założenie \emph{konserwatywne} (pesymistyczne), co bywa pożądane przy
+ocenie odporności, lecz zniekształca rozkład w obszarze małych opóźnień.
+\end{uwaga}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\linewidth]{figures/fig_tail.pdf}
+  \caption{Funkcja przeżycia puli istotnych opóźnień w skali logarytmicznej osi
+    rzędnych. Brak buforów rozkładowych i mechanizmu odzysku (założenie jazdy
+    $\vmax$) współtworzy obserwowany ciężki ogon: drobne zaburzenia nie są
+    tłumione i kumulują się ku $P99$.}
+  \label{fig:dyskusja-ogon}
+\end{figure}
+
+Wprowadzenie buforów wymagałoby rozdzielenia \emph{minimalnego} czasu jazdy od
+\emph{rozkładowego} (z naddatkiem) oraz zezwolenia pociągowi na jazdę poniżej
+$\vmax$, gdy jest „przed czasem''. To z kolei zbliżyłoby model do reprezentacji
+event-graph (\cref{sec:dyskusja-propagacja}), w której naddatki są krawędziowymi
+zapasami pochłaniającymi opóźnienie poprzez operator $\max$ z
+\eqref{eq:dyskusja-maxplus}. Brak buforów jest więc kolejną twarzą tej samej
+decyzji projektowej: DDS modeluje \emph{wielkość} zaburzenia bogato, lecz jego
+\emph{czasową dynamikę tłumienia} pomija.
+
+\section{Założenia o rozkładach i ich zasadność}\label{sec:dyskusja-rozklady}
+
+\subsection{Dobór rodzin rozkładów}
+
+Model wielkości opóźnienia opiera się na rodzinie rozkładów ciągłych: stałym,
+jednostajnym, wykładniczym, log-normalnym, gamma i Weibulla
+(\cref{ch:model}). Dobór ten nie jest dowolny --- jest zgodny z empirią
+literatury. Yuan (\cite{Yuan2006}) w obszernym studium opóźnień i ich propagacji
+w stacjach wskazuje, że rozkłady czasów jazdy i opóźnień są \emph{prawostronnie
+skośne} i dobrze opisywane przez rodziny log-normalną oraz Weibulla; Johnson i
+Kotz (\cite{JohnsonKotz1994}) dostarczają pełnej charakterystyki tych rodzin,
+w tym postaci zamkniętych średnich wykorzystanych w DDS (np.\ $\E[X] =
+e^{\mu + \sigma^2/2}$ dla $\Lognormal(\mu,\sigma)$ czy $\E[X] = \lambda\,\Gamma(1
++ 1/k)$ dla $\Weibull(k,\lambda)$, liczone przez \code{libm::tgamma}).
+
+\begin{przyklad}
+Dla typu AL przyjęto $\Lognormal(\mu = 3{,}4,\ \sigma = 0{,}6)$. Średnia wynosi
+$\E[X] = e^{3{,}4 + 0{,}6^2/2} = e^{3{,}58} \approx 35{,}9$ min, co odpowiada
+prawdopodobnemu czasowi usunięcia awarii lokomotywy. Istotne jest, że ten sam
+rozkład ma \emph{ciężki ogon}: $\Pr(X > 100) > 0$ w stopniu znacznie większym
+niż dla rozkładu o tej samej średniej, lecz lekkim ogonie (np.\ normalnego
+obciętego). To właśnie współudział takich ogonów --- spotęgowany brakiem
+buforów (\cref{sec:dyskusja-bufory}) i epizodami reżimu pogodowego --- generuje
+obserwowane $P99 = 333$ min i $\max = 500$ min (próg anulowania) w wynikach
+\cref{ch:wyniki}.
+\end{przyklad}
+
+\subsection{Kwestia ważności ogona}
+
+Wybór konkretnej rodziny rozkładu jest jednak \emph{założeniem}, którego
+zasadność rozstrzyga się dopiero kalibracją. Briggs i Beck
+(\cite{BriggsBeck2007}) pokazują, że empiryczne rozkłady opóźnień bywają lepiej
+opisywane przez funkcje $q$-wykładnicze (z mechaniki statystycznej Tsallisa) niż
+przez klasyczne rodziny --- co sugeruje, że \emph{prawdziwy} ogon może być
+jeszcze cięższy (typu potęgowego), niż zakłada log-normalność. Innymi słowy,
+przyjęte w DDS rozkłady mogą \emph{niedoszacowywać} masy skrajnego ogona, jeśli
+rzeczywiste zjawiska mają charakter potęgowy.
+
+\begin{uwaga}
+Dla analizy ryzyka ogonowego (P95/P99) wybór rodziny rozkładu jest decyzją o
+\emph{największych} konsekwencjach spośród wszystkich założeń modelu --- bo to
+ogon, nie środek, decyduje o wynikach. Stąd ostrożność: dopóki rozkłady nie są
+skalibrowane (\cref{sec:dyskusja-kalibracja}), bezwzględne percentyle ogonowe z
+\cref{ch:wyniki} należy traktować jako \emph{ilustrację metody}, a nie jako
+oszacowanie rzeczywistego ryzyka. Mocną stroną DDS pozostaje to, że dzięki
+formułom \code{Sample}/\code{SampleTimesTc} \emph{dowolna} z tych rodzin (a po
+rozszerzeniu --- również $q$-wykładnicza) może zostać podstawiona bez zmiany
+silnika.
+\end{uwaga}
+
+\subsection{Założenie niezależności i jego częściowe naprawienie}
+
+Domyślny model wyzwalania zakłada \emph{niezależność} zdarzeń w czasie (rzut
+Bernoulliego/hazard ekspozycyjny na każdą minutę). To założenie jest
+nierealistyczne dla zjawisk skorelowanych, jak pogoda, gdzie zakłócenia
+klastrują się i utrzymują (\cite{MeesterMuns2007}). DDS częściowo to naprawia
+przez \code{RegimeSpec} (\cref{ch:model}): proces on/off, w którym epizod
+(np.\ burza) rozpoczyna się z \code{start\_prob\_per\_min}, trwa losowo
+(\code{duration}) i podnosi hazard o \code{hazard\_multiplier}. Dla przykładu
+ZWA przyjęto epizody o czasie trwania $\Exponential(180)$ min, co odwzorowuje
+sieciowe, trwające klastry zaburzeń pogodowych (\cite{BukerSeybold2012}).
+Jest to istotny krok ku realizmowi, lecz korelacja pozostaje modelowana na
+poziomie \emph{intensywności wyzwalania}, a nie \emph{przestrzennej współzależności}
+zdarzeń między pociągami i odcinkami --- ta druga wymagałaby grafu zdarzeń.
+
+\section{Pozycjonowanie względem narzędzi przemysłowych}\label{sec:dyskusja-narzedzia}
+
+Uczciwa dyskusja wymaga zestawienia DDS z dojrzałymi narzędziami branżowymi,
+by jednoznacznie określić, \emph{czym DDS jest, a czym nie}.
+
+\paragraph{OpenTrack.}
+OpenTrack (\cite{NashHuerlimann2004}) jest mikroskopowym, synchronicznym
+symulatorem ruchu kolejowego, modelującym dynamikę pojazdu (krzywe trakcyjne,
+opory ruchu), sygnalizację, odstępy blokowe i rozwiązywanie konfliktów na
+poziomie pojedynczego rozjazdu. Odtwarza więc dokładnie to, czego DDS nie
+modeluje: emergentne następstwo i konflikty o zasób. Ceną jest złożoność
+przygotowania danych infrastrukturalnych (kompletny model torów i sygnalizacji)
+oraz koszt obliczeniowy nie sprzyjający tysiącom przebiegów Monte Carlo.
+
+\paragraph{RailSys.}
+RailSys (\cite{Bendfeldt2000railsys}) łączy mikroskopowe modelowanie
+infrastruktury z konstrukcją i stabilizacją rozkładu jazdy oraz analizą
+przepustowości; podobnie jak OpenTrack reprezentuje odstępy blokowe i czasy
+następstwa, oferując ponadto narzędzia planistyczne. Również tu kalibracja i
+przygotowanie modelu infrastruktury są kosztowne i wymagają danych
+niedostępnych dla prototypu akademickiego.
+
+\paragraph{LinTim.}
+LinTim (\cite{SchieweLinTim2023}) reprezentuje inny biegun: zintegrowane
+środowisko \emph{optymalizacji} transportu publicznego (planowanie linii,
+rozkładów, obiegów), operujące na grafach event-activity. Jest bliższe nurtowi
+max-plus/event-graph (\cref{sec:dyskusja-propagacja}) niż mikroskopowej
+symulacji, lecz jego celem jest optymalizacja planu, nie stochastyczna analiza
+ryzyka ogonowego zrealizacji.
+
+\begin{table}[t]
+  \centering
+  \caption{Pozycjonowanie DDS względem narzędzi przemysłowych i akademickich.}
+  \label{tab:dyskusja-narzedzia}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Cecha & DDS & OpenTrack & RailSys & LinTim \\
+    \midrule
+    Skala modelu        & mezo & mikro & mikro & makro/event \\
+    Odstępy blokowe / następstwo & \textendash & \checkmark & \checkmark & cz. \\
+    Konflikty o zasób   & \textendash & \checkmark & \checkmark & cz. \\
+    Stochastyka wielkości (rozkłady) & \checkmark & cz. & cz. & \textendash \\
+    Masowe Monte Carlo, ryzyko ogonowe & \checkmark & cz. & cz. & \textendash \\
+    Reprodukowalność bit-w-bit & \checkmark & ? & ? & ? \\
+    Koszt przygotowania danych & niski & wysoki & wysoki & średni \\
+    Otwartość / koszt   & otwarty & komercyjny & komercyjny & akadem. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{wniosek}
+DDS \emph{nie jest} konkurentem OpenTracka ani RailSysa w mikroskopowej analizie
+przepustowości i nie należy go tak pozycjonować. \textbf{DDS jest} lekkim,
+otwartym, w pełni reprodukowalnym symulatorem \emph{mezoskopowym}, którego niszą
+jest masowa, stochastyczna analiza \emph{rozkładu} opóźnień całkowitych i ryzyka
+ogonowego (P95/P99) przy niskim koszcie przygotowania danych i tysiącach
+przebiegów Monte Carlo (\cref{ch:wyniki}). Jego przewagą jest natywna bogata
+stochastyka wielkości i reprodukowalność bit-w-bit
+(\cite{LawSim2015,Bernstein2008chacha}); jego granicą --- brak emergentnego
+następstwa i przepustowości.
+\end{wniosek}
+
+\section{Kierunki dalszego rozwoju}\label{sec:dyskusja-rozwoj}
+
+Powyższa krytyka wprost wyznacza mapę rozwoju. Wskazujemy cztery kierunki,
+uporządkowane od najłatwiejszego do najambitniejszego.
+
+\subsection{Wczytywanie GTFS/GTFS-RT i kalibracja}
+
+Pierwszym, najwyżej zwracającym się krokiem jest integracja z otwartymi danymi
+rozkładowymi i realizacyjnymi. Statyczny \emph{GTFS} (\cite{GTFS}) dostarcza
+rozkładu jazdy (przystanki, czasy, trasy), z którego można automatycznie
+zbudować sieć i pociągi DDS zamiast ręcznej edycji mapy; \emph{GTFS-Realtime}
+(\cite{GTFSRealtime}) dostarcza strumienia rzeczywistych opóźnień, będącego
+naturalnym źródłem dla kalibracji \eqref{eq:dyskusja-kalibracja} metodami
+\cite{Cui2016calibration,Medeossi2011,KecmanGoverde2015}. Połączenie obu
+zamknęłoby najpoważniejszą lukę z \cref{sec:dyskusja-kalibracja}: parametry
+rozkładów przestałyby być zadawane, a stałyby się estymowane.
+
+\begin{algorithm}[t]
+  \caption{Szkic potoku kalibracji DDS na danych GTFS-RT.}
+  \label{alg:dyskusja-kalibracja}
+  \begin{algorithmic}[1]
+    \State Zbuduj sieć i pociągi DDS z statycznego GTFS \Comment{stacje, szlaki, trasy}
+    \State Z GTFS-RT wyznacz empiryczną dystrybuantę opóźnień $\widehat{F}_{\mathrm{obs}}$
+    \State Zainicjuj parametry $\boldsymbol{\theta}_0$ (rozkłady wielkości, hazardy)
+    \Repeat
+      \State Uruchom $N$ przebiegów Monte Carlo z $\boldsymbol{\theta}$ (ten sam zakres ziaren)
+      \State Wyznacz symulowaną dystrybuantę $F_{\mathrm{sym}}(\cdot;\boldsymbol{\theta})$
+      \State Oblicz rozbieżność $D(\widehat{F}_{\mathrm{obs}}, F_{\mathrm{sym}})$
+      \State Zaktualizuj $\boldsymbol{\theta}$ metodą bezpochodną (np.\ przeszukiwanie wzorcowe)
+    \Until{$D$ poniżej progu lub wyczerpano budżet}
+    \State \Return $\hat{\boldsymbol{\theta}}$
+  \end{algorithmic}
+\end{algorithm}
+
+\subsection{Emergentny model event-graph konfliktów zasobów}
+
+Drugim, najgłębszym kierunkiem jest wprowadzenie warstwy grafu zdarzeń
+(\cref{sec:dyskusja-propagacja}) jako alternatywnego trybu silnika.
+Reprezentacja przyjazdów/odjazdów jako węzłów, a jazd/postojów/następstw jako
+krawędzi z minimalnymi czasami, pozwoliłaby zastąpić skryptowaną kaskadę
+\eqref{eq:dyskusja-kaskada} emergentną propagacją przez operator $\max$
+\eqref{eq:dyskusja-maxplus} (\cite{Goverde2010,Goverde2007maxplus,Heidergott2006maxplus}).
+Domknięcie modelu o ograniczenia następstwa, blokady i mijanki
+(\cite{Pachl2021,YuanHansen2007,Higgins1998}) uczyniłoby z DDS narzędzie zdolne
+analizować zarówno ryzyko ogonowe, jak i stabilność rozkładu jazdy --- kosztem
+złożoności danych wejściowych zbliżającej się do narzędzi mikroskopowych.
+
+\subsection{Tryb ParityJava}
+
+Trzecim, dobrze określonym kierunkiem jest dokończenie trybu
+\code{EngineMode::ParityJava}. Obecnie zaimplementowany jest wyłącznie tryb
+\code{DataDriven}; \code{ParityJava} (parytet bit-w-bit z oryginałem Javy przez
+replay strumienia RNG) pozostaje założeniem projektowym, ponieważ kod Javy
+usunięto z repozytorium. Jak odnotowano w \cref{ch:weryfikacja}, istnieje
+rozbieżność README względem kodu Javy: w Javie ułamki propagacji liczono z
+\emph{własnego} $\Tc$ każdego pociągu, podczas gdy model data-driven podąża za
+README i mnoży ułamek \emph{tej samej} próbki wielkości pojazdu dotkniętego
+(\eqref{eq:dyskusja-kaskada}). Pełna implementacja \code{ParityJava} wymagałaby
+odtworzenia tej semantyki (oraz drobnych quirków zaokrąglania, np.\ podwójnego
+zaokrąglenia WCZ) w osobnej warstwie, dając jednoznaczny punkt odniesienia do
+walidacji regresyjnej.
+
+\subsection{Skala krajowa}
+
+Czwartym kierunkiem jest skalowanie do sieci krajowej. Reprodukowalna,
+zrównoleglona przez \code{rayon} architektura Monte Carlo
+(\cref{ch:architektura,ch:implementacja}) jest po temu przygotowana
+algorytmicznie; wyzwaniem jest dostarczenie i utrzymanie modelu sieci tej skali
+(naturalnie z GTFS) oraz walidacja statystyczna na poziomie krajowym
+(\cite{LawSim2015,RobertCasella2004}). Reguła UTK (\cite{UTK2023}) i instrukcja
+Ir-1 (\cite{PLKIr1}) wyznaczają tu ramy normatywne dla raportowania
+punktualności.
+
+\begin{wniosek}
+Cztery kierunki nie są równoważne. Integracja GTFS/GTFS-RT z kalibracją
+(\cref{alg:dyskusja-kalibracja}) usuwa ograniczenie o \emph{najwyższej}
+wartości poznawczej (bezwzględna wiarygodność liczb) przy umiarkowanym nakładzie.
+Model event-graph usuwa ograniczenie \emph{najgłębsze} (emergentna propagacja)
+przy największym nakładzie. Tryb ParityJava i skala krajowa są ważne, lecz
+wtórne względem tych dwóch. Taka hierarchia stanowi spójne domknięcie krytyki z
+niniejszego rozdziału i wprowadzenie do podsumowania w \cref{ch:podsumowanie}.
+\end{wniosek}
+
+\section{Synteza ograniczeń}\label{sec:dyskusja-synteza}
+
+Tabela \ref{tab:dyskusja-synteza} zbiera omówione ograniczenia wraz z ich
+źródłem, wpływem na wyniki i proponowanym remedium, dając zwięzłą mapę granic
+stosowalności DDS.
+
+\begin{table}[t]
+  \centering
+  \caption{Synteza ograniczeń DDS, ich wpływu i kierunków naprawy.}
+  \label{tab:dyskusja-synteza}
+  \begin{tabular}{@{}p{3.1cm}p{4.3cm}p{4.4cm}@{}}
+    \toprule
+    Ograniczenie & Wpływ na wyniki & Remedium \\
+    \midrule
+    Propagacja skryptowana & brak nieliniowego nasilenia knock-on; kaskada nie zależy od gęstości & model event-graph + $\max$ \\
+    Brak następstwa / blokad & brak konfliktów o zasób; \code{on\_track} wg rejestracji & graf zdarzeń, czasy następstwa \\
+    Brak kalibracji & percentyle bezwzględne tylko ilustracyjne & GTFS-RT + dopasowanie $\hat{\boldsymbol\theta}$ \\
+    Brak buforów / odzysku & zawyżona persystencja, cięższy ogon & czasy min.\ vs rozkładowe \\
+    Założenia rozkładów & możliwe niedoszacowanie ogona potęgowego & kalibracja, rodzina $q$-exp \\
+    Tylko tryb DataDriven & brak punktu odniesienia Javy & implementacja ParityJava \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Podsumowując: DDS jest narzędziem o jasno wyznaczonej niszy --- reprodukowalnej,
+masowej analizie rozkładu i ryzyka ogonowego opóźnień przy bogatej stochastyce
+wielkości i niskim koszcie danych. Jego ograniczenia (skryptowana propagacja,
+brak następstwa i przepustowości, brak kalibracji, brak buforów) są spójne i
+sprowadzają się do jednej decyzji projektowej: priorytetu dla stochastyki
+\emph{wielkości} kosztem emergentnej \emph{dynamiki} sieci. Świadomość tej
+granicy jest warunkiem rzetelnej interpretacji wyników z \cref{ch:wyniki} i
+podstawą mapy rozwoju nakreślonej powyżej.

@@ -8,6 +8,20 @@ Cargo.lock.orig
 /*.svg
 /*.png
 
+### LaTeX build artifacts (docs/) — main.pdf jest celowo śledzony ###
+docs/**/*.aux
+docs/*.log
+docs/*.bbl
+docs/*.bcf
+docs/*.blg
+docs/*.lof
+docs/*.lot
+docs/*.lol
+docs/*.out
+docs/*.toc
+docs/*.run.xml
+docs/_preview/
+
 ### Editors / OS ###
 .vscode/
 .idea/
