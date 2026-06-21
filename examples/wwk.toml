@@ -1,0 +1,289 @@
+schema_version = "1.0.0"
+route = []
+train = []
+
+[meta]
+name = "blank_project"
+
+[meta.canvas]
+w = 1000.0
+h = 500.0
+
+[simulation]
+seed = 42
+tick_minutes = 1
+independent_events_rate = 10.0
+cancel_delay_threshold = 500
+min_stat_delay = 5
+max_frame = 4000
+mode = "data_driven"
+
+[[station]]
+id = "S1"
+name = "Wrocław Główny WGA_1"
+x = 400.0
+y = 211.0
+
+[[station]]
+id = "S2"
+name = "Wrocław Główny WGB_1"
+x = 445.0
+y = 211.0
+
+[[station]]
+id = "S3"
+name = "Wrocław Główny WGB_2"
+x = 445.0
+y = 214.0
+
+[[station]]
+id = "S4"
+name = "Wrocław Główny WGB_3"
+x = 445.0
+y = 217.0
+
+[[station]]
+id = "S5"
+name = "Wrocław Główny WGB_4"
+x = 445.0
+y = 220.0
+
+[[station]]
+id = "S6"
+name = "Wrocław Główny WGA_2"
+x = 400.0
+y = 214.0
+
+[[station]]
+id = "S7"
+name = "Wrocław Główny WGA_3"
+x = 400.0
+y = 217.0
+
+[[station]]
+id = "S8"
+name = "Wrocław Główny WGA_4"
+x = 400.0
+y = 220.0
+
+[[station]]
+id = "S9"
+name = "Wrocław Grabiszyn WGR_1"
+x = 320.0
+y = 211.0
+
+[[station]]
+id = "S10"
+name = "Wrocław Grabiszyn WGR_2"
+x = 320.0
+y = 214.0
+
+[[station]]
+id = "S11"
+name = "Wrocław Mikołajów"
+x = 320.0
+y = 173.3586883544922
+
+[[station]]
+id = "S12"
+name = "Wrocław Popowice WPO"
+x = 320.0
+y = 145.0
+
+[[station]]
+id = "S13"
+name = "Wrocław Zachodni"
+x = 269.64031982421875
+y = 234.29296875
+
+[[track]]
+id = "T1"
+a = "S1"
+b = "S2"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T2"
+a = "S1"
+b = "S3"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T3"
+a = "S1"
+b = "S4"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T4"
+a = "S1"
+b = "S5"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T5"
+a = "S6"
+b = "S2"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T6"
+a = "S6"
+b = "S3"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T7"
+a = "S6"
+b = "S4"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T8"
+a = "S6"
+b = "S5"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T9"
+a = "S8"
+b = "S5"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T10"
+a = "S8"
+b = "S4"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T11"
+a = "S8"
+b = "S3"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T12"
+a = "S8"
+b = "S2"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T13"
+a = "S7"
+b = "S2"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T14"
+a = "S7"
+b = "S3"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T15"
+a = "S7"
+b = "S4"
+v_max = 80
+double_track = true
+
+[[track]]
+id = "T16"
+a = "S7"
+b = "S5"
+v_max = 80
+double_track = false
+
+[[track]]
+id = "T17"
+a = "S9"
+b = "S1"
+v_max = 120
+double_track = true
+
+[[track]]
+id = "T18"
+a = "S10"
+b = "S6"
+v_max = 120
+double_track = false
+
+[[track]]
+id = "T19"
+a = "S7"
+b = "S9"
+v_max = 120
+double_track = true
+
+[[track]]
+id = "T20"
+a = "S8"
+b = "S10"
+v_max = 120
+double_track = true
+
+[[track]]
+id = "T21"
+a = "S9"
+b = "S11"
+v_max = 160
+double_track = true
+
+[[track]]
+id = "T22"
+a = "S11"
+b = "S12"
+v_max = 160
+double_track = true
+
+[[track]]
+id = "T23"
+a = "S10"
+b = "S13"
+v_max = 160
+double_track = true
+
+[[delay_type]]
+code = "AL"
+name = "Awaria lokomotywy"
+
+[delay_type.trigger]
+kind = "bernoulli"
+min_prob = 0.03
+max_prob = 0.1
+rate = 10.0
+
+[delay_type.impact]
+rounding = "ceil"
+
+[delay_type.impact.base]
+kind = "frac_of_tc"
+num = 0.5
+
+[[delay_type.propagation.stages]]
+until = 3
+
+[delay_type.propagation.stages.formula]
+kind = "frac_of_impact"
+value = 0.142857
+
+[[delay_type.propagation.stages]]
+until = 6
+
+[delay_type.propagation.stages.formula]
+kind = "frac_of_impact"
+value = 0.071428

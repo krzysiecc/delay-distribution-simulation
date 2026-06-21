@@ -1,0 +1,29 @@
+schema_version = "1.0.0"
+
+[meta]
+name = "blank_project"
+canvas = { w = 1000.0, h = 500.0 }
+
+[simulation]
+seed = 42
+tick_minutes = 1
+independent_events_rate = 10.0
+cancel_delay_threshold = 500
+min_stat_delay = 5
+max_frame = 4000
+mode = "data_driven"
+
+# --- Stacje ---
+# --- Szlaki ---
+# --- Trasy ---
+# --- Pociągi ---
+# --- Typy opóźnień (data-driven; odwzorowują 4 typy z oryginału) ---
+[[delay_type]]
+code = "AL"
+name = "Awaria lokomotywy"
+trigger = { kind = "bernoulli", min_prob = 0.03, max_prob = 0.1, rate = 10.0 }
+impact = { base = { kind = "frac_of_tc", num = 0.5 }, rounding = "ceil" }
+propagation = { stages = [
+    { until = 3, formula = { kind = "frac_of_impact", value = 0.142857 } },
+    { until = 6, formula = { kind = "frac_of_impact", value = 0.071428 } },
+] }

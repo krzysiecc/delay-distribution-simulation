@@ -1,5 +1,11 @@
 # delay-distribution-simulation (DDS)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/)
+[![GUI: egui](https://img.shields.io/badge/GUI-egui%2Feframe%200.29-purple.svg)](https://github.com/emilk/egui)
+[![Version](https://img.shields.io/badge/version-0.1.0-brightgreen.svg)](Cargo.toml)
+
 Symulator rozprzestrzeniania się opóźnień pociągów w sieci kolejowej — deterministyczne,
 seedowalne narzędzie analityczne napisane w **Rust** z interaktywnym GUI w **egui/eframe**.
 
